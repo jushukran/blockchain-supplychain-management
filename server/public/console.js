@@ -107,13 +107,15 @@ function lotCard(lot) {
       button('Reject', 'danger', post('reject', ask('Why are you rejecting it?')))),
     mine && lot.status === 'IN_TRANSIT' && h('div', { className: 'row' },
       button('Cancel dispatch', 'quiet', post('cancel', ask('Why are you cancelling?')))),
-    mine && lot.status === 'HELD' && !recalled && form({}, async (d) => {
+    mine && lot.status === 'HELD' && !recalled && lot.ready < lot.quantity && h('p', { className: 'muted' },
+      lot.ready ? `${lot.ready} are scanned and can leave now.` : 'Waiting for the bottling line to scan these bottles.'),
+    mine && lot.status === 'HELD' && !recalled && lot.ready > 0 && form({}, async (d) => {
       await api(`/lots/${lot.id}/dispatch`, { to: d.to, quantity: toBase(d.quantity, lot.unit) });
       await open('stock');
     },
     select('Send to', 'to', others.map((p) => [p.id, `${p.name} (${p.kind.toLowerCase()})`])),
     field(`Amount (${SCALE[lot.unit][1]})`, 'quantity', {
-      type: 'number', min: step(lot.unit), step: step(lot.unit), max: lot.quantity / SCALE[lot.unit][0], value: lot.quantity / SCALE[lot.unit][0],
+      type: 'number', min: step(lot.unit), step: step(lot.unit), max: lot.ready / SCALE[lot.unit][0], value: lot.ready / SCALE[lot.unit][0],
     }),
     h('button', {}, 'Dispatch')));
 }
@@ -126,7 +128,7 @@ function showLabels(batch, labels) {
     h('h2', {}, `${batch.id} is on the ledger`),
     h('p', { className: 'error' }, 'Download the labels now. The scratch codes are not stored and cannot be shown again.'),
     link,
-    h('p', { className: 'muted' }, 'Print the QR on the outside and the code under a scratch panel. First labels:'),
+    h('p', { className: 'muted' }, 'Print the QR on the outside and the code under a scratch panel. Labels are dead until the bottling line scans them. First labels:'),
     samples));
   return Promise.all(labels.slice(0, 4).map(async (l) => {
     const res = await fetch(`/api/qr?url=${encodeURIComponent(l.url)}`, { headers: { Authorization: `Bearer ${sessionStorage.token}` } });
@@ -197,11 +199,71 @@ const views = {
     return [el];
   }],
 
+  bottling: ['Bottling line', async () => {
+    const batches = await api('/bottling');
+    // Unsent scans survive a refresh; losing them would leave good bottles with dead labels.
+    const store = `scans:${me.participant.id}`;
+    if (!batches.length) return [h('p', { className: 'muted' }, 'No bottling run is open. The office records a batch first.')];
+    const scanned = new Map(Object.entries(JSON.parse(localStorage.getItem(store) || '{}'))
+      .filter(([id]) => batches.some((b) => b.id === id)).map(([id, list]) => [id, new Set(list)]));
+    const keep = () => localStorage.setItem(store, JSON.stringify(Object.fromEntries([...scanned].map(([id, set]) => [id, [...set]]))));
+    const list = h('div', { className: 'stack' });
+    const total = () => [...scanned.values()].reduce((n, set) => n + set.size, 0);
+    const send = h('button', { type: 'button' });
+    const message = h('p', { role: 'status' });
+    const draw = () => {
+      send.textContent = total() ? `Activate ${total()} scanned` : 'Nothing scanned yet';
+      send.disabled = !total();
+      list.replaceChildren(...batches.map((b) => h('article', { className: 'card stack' },
+        h('div', { className: 'row between' }, h('h3', {}, b.product), h('code', {}, b.id)),
+        h('p', {}, `${b.activated} of ${b.quantity} activated`, scanned.get(b.id)?.size ? `, ${scanned.get(b.id).size} waiting to send` : ''),
+        button('Finish this run', 'danger', async () => {
+          if (scanned.get(b.id)?.size) throw new Error('Send the scanned bottles first');
+          if (!confirm(`Finish ${b.id}? The ${b.quantity - b.activated} labels not scanned will be dead for good.`)) return;
+          await api(`/batches/${b.id}/finish`, {});
+          await open('bottling');
+        }))));
+    };
+    const scan = form({ className: 'card stack' }, async (d, el) => {
+      el.reset();
+      el.elements.label.focus();
+      const [, id, serial] = /\/v\/([A-Z0-9-]+)\/(\d+)$/.exec(d.label.trim()) || [];
+      const batch = batches.find((b) => b.id === id);
+      if (!batch || Number(serial) < 1 || Number(serial) > batch.quantity) throw new Error(`Not a label from an open run: ${d.label}`);
+      if (!scanned.has(id)) scanned.set(id, new Set());
+      const repeat = scanned.get(id).has(Number(serial));
+      scanned.get(id).add(Number(serial));
+      keep();
+      message.textContent = repeat ? `Bottle ${serial} was already scanned` : `Bottle ${serial} scanned`;
+      draw();
+    }, h('h2', {}, 'Scan each filled bottle'),
+    field('Label link', 'label', { autocomplete: 'off', placeholder: 'A barcode scanner types here and presses Enter' }),
+    h('button', { className: 'quiet' }, 'Add'), message);
+    send.addEventListener('click', () => act(null, async () => {
+      send.disabled = true;
+      try {
+        for (const [id, set] of scanned) {
+          const serials = [...set].slice(0, 5000);
+          if (!serials.length) continue;
+          await api(`/batches/${id}/activate`, { serials });
+          serials.forEach((n) => set.delete(n));
+          keep();
+          Object.assign(batches.find((b) => b.id === id), (await api('/bottling')).find((b) => b.id === id));
+          message.textContent = `${serials.length} activated in ${id}`;
+        }
+      } finally {
+        draw();
+      }
+    }));
+    draw();
+    return [scan, send, list];
+  }],
+
   trace: ['Trace', async () => {
     const out = h('div', { className: 'stack' });
     const search = async (id) => {
       const t = await api(`/trace/${encodeURIComponent(id.trim().toUpperCase())}`);
-      const canRecall = t.batch.status === 'ACTIVE' && (me.type === 'regulator' || t.batch.producer === me.participant.id);
+      const canRecall = t.batch.status === 'ACTIVE' && (me.type === 'regulator' || me.type === 'participant' && t.batch.producer === me.participant.id);
       out.replaceChildren(
         h('section', { className: 'card stack' },
           h('div', { className: 'row between' }, h('h2', {}, `${t.batch.product} · ${t.batch.id}`),
@@ -249,7 +311,7 @@ const views = {
 
   alerts: ['Alerts', async () => {
     const a = await api('/alerts');
-    const words = { unknown: 'Not on the register', mismatch: 'Wrong scratch code', warn: 'Not on sale yet', danger: 'Recalled, opened or suspended' };
+    const words = { unknown: 'Not on the register', mismatch: 'Wrong scratch code', inactive: 'Label never activated (stolen or spoiled)', warn: 'Not on sale yet', danger: 'Recalled, opened or suspended' };
     return [
       h('section', { className: 'card stack' }, h('h2', {}, 'Codes used more than once'), h('p', { className: 'muted' }, 'A second use means a copied label or a refilled bottle.'),
         table(['Batch', 'Bottle', 'When'], a.duplicates.map((d) => [d.batchId, String(d.serial), when(d.at)]), 'None.')),
@@ -285,11 +347,11 @@ function signOut(message = '') {
 
 async function start() {
   me = await api('/me');
-  if (me.type === 'participant' && !me.participant) throw new Error('The regulator has not registered this participant yet');
+  if (me.type !== 'regulator' && !me.participant) throw new Error('The regulator has not registered this participant yet');
   const makes = me.participant && ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER'].includes(me.participant.kind);
-  const tabs = me.type === 'regulator' ? ['alerts', 'people', 'trace'] : ['stock', ...(makes ? ['batch'] : []), 'trace'];
+  const tabs = me.type === 'regulator' ? ['alerts', 'people', 'trace'] : me.type === 'line' ? ['bottling', 'trace'] : ['stock', ...(makes ? ['batch'] : []), 'trace'];
   $('who').textContent = me.participant?.name || 'Regulator';
-  $('role').textContent = me.participant ? `${me.participant.kind.toLowerCase()}, ${me.participant.county}` : '';
+  $('role').textContent = me.participant ? `${me.type === 'line' ? 'bottling line' : me.participant.kind.toLowerCase()}, ${me.participant.county}` : '';
   $('tabs').replaceChildren(...tabs.map((name) => {
     const el = h('button', { type: 'button', dataset: { view: name } }, views[name][0]);
     el.addEventListener('click', () => act(null, () => open(name)));

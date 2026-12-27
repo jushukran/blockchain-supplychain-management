@@ -79,7 +79,9 @@ function users() {
     return fs.readdirSync(WALLET)
         .map((name) => path.join(WALLET, name, 'identity.json'))
         .filter((file) => fs.existsSync(file))
-        .map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
+        .map((file) => JSON.parse(fs.readFileSync(file, 'utf8')))
+        // Identities enrolled before bottling-line logins existed have no participant field.
+        .map((u) => ({ ...u, participant: u.participant ?? (u.type === 'participant' ? u.name : '') }));
 }
 
 function userByToken(token) {

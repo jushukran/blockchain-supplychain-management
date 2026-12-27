@@ -16,7 +16,7 @@ const PEOPLE = [
 const enrol = path.join(__dirname, '..', '..', 'network', 'enrol.sh');
 
 async function main() {
-    for (const args of [['regulator', 'kra-officer'], ['public'], ...PEOPLE.map(([id]) => ['participant', id])]) {
+    for (const args of [['regulator', 'kra-officer'], ['public'], ['line', 'TWIGA-DISTILLERS'], ...PEOPLE.map(([id]) => ['participant', id])]) {
         execFileSync(enrol, args, { stdio: 'inherit' });
     }
     const officer = ledger.users().find((u) => u.type === 'regulator');

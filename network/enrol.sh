@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Issues a certificate and an API token for one user.
-# usage: enrol.sh participant <PARTICIPANT-ID> | enrol.sh regulator <name> | enrol.sh public
+# usage: enrol.sh participant <PARTICIPANT-ID> | enrol.sh line <PARTICIPANT-ID> | enrol.sh regulator <name> | enrol.sh public
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
 net="$root/.fabric/fabric-samples/test-network"
 PATH="$root/.fabric/fabric-samples/bin:$PATH"
 
+participant=
 case "${1:-}" in
-  participant) name=${2:?participant id}; org=org2; msp=Org2MSP; port=8054; attrs="trace.participant=$name:ecert" ;;
+  participant) name=${2:?participant id}; participant=$name; org=org2; msp=Org2MSP; port=8054; attrs="trace.participant=$name:ecert" ;;
+  # Lower-case prefix: participant ids are capitals, so the names can't clash.
+  line)        participant=${2:?participant id}; name="line-$participant"; org=org2; msp=Org2MSP; port=8054
+               attrs="trace.participant=$participant:ecert,trace.role=line:ecert" ;;
   regulator)   name=${2:?name};           org=org1; msp=Org1MSP; port=7054; attrs="trace.role=regulator:ecert" ;;
   public)      name=public;               org=org1; msp=Org1MSP; port=7054; attrs="trace.role=public:ecert" ;;
   *) sed -n 3p "$0" >&2; exit 2 ;;
@@ -31,7 +35,7 @@ FABRIC_CA_CLIENT_HOME="$dir" fabric-ca-client enroll -u "https://trace-$name:$se
 
 cp "$dir"/msp/signcerts/*.pem "$dir/cert.pem"
 cp "$dir"/msp/keystore/*_sk "$dir/key.pem"
-printf '{"name":"%s","type":"%s","org":"%s","mspId":"%s","token":"%s"}\n' \
-  "$name" "$1" "$org" "$msp" "$(openssl rand -hex 24)" > "$dir/identity.json"
+printf '{"name":"%s","participant":"%s","type":"%s","org":"%s","mspId":"%s","token":"%s"}\n' \
+  "$name" "$participant" "$1" "$org" "$msp" "$(openssl rand -hex 24)" > "$dir/identity.json"
 rm -rf "$dir/msp" "$dir/enrol.log" "$dir/fabric-ca-client-config.yaml"
 echo "enrolled $name ($msp)"

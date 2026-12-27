@@ -3,6 +3,7 @@
 const { Contract } = require('fabric-contract-api');
 const { REGULATOR_MSP, ROLE_ATTR, PARTICIPANT_ATTR } = require('./config');
 const { leafHash, verifyProof } = require('./merkle');
+const ranges = require('./ranges');
 const v = require('./validate');
 
 const KINDS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER'];
@@ -10,6 +11,7 @@ const PRODUCERS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER'];
 const CATEGORIES = ['PRODUCE', 'ALCOHOL'];
 const UNITS = ['GRAM', 'MILLILITRE', 'BOTTLE'];
 const MAX_ANCESTRY = 200;
+const MAX_RANGES = 5000;
 
 class TraceContract extends Contract {
     constructor() {
@@ -104,6 +106,7 @@ class TraceContract extends Contract {
         };
         batch.inputs = await this._consumeInputs(ctx, caller, batch, b.inputs || []);
         await this._put(ctx, key, batch);
+        if (serialised) await this._put(ctx, this._key(ctx, 'activation', id), { batchId: id, active: [], finishedAt: null });
 
         const lot = {
             id,
@@ -170,18 +173,83 @@ class TraceContract extends Contract {
         return { kind: unit === 'GRAM' ? 'MASS' : 'VOLUME', amount };
     }
 
+    // ---- Bottling: a label is dead until the line scans it on a filled bottle ----
+
+    async activateUnits(ctx, batchId, rangesJson) {
+        const { batch, activation } = await this._bottling(ctx, batchId);
+        await this._requireNotRecalled(ctx, batch);
+        const added = v.parse(rangesJson, 'Bottle numbers');
+        if (!Array.isArray(added) || !added.length || added.length > MAX_RANGES) v.fail(`Send 1 to ${MAX_RANGES} ranges of bottle numbers`);
+        for (const range of added) {
+            if (!Array.isArray(range) || range.length !== 2) v.fail('A range is a first and a last bottle number');
+            if (this._serial(batch, range[0]) > this._serial(batch, range[1])) v.fail('A range must start before it ends');
+        }
+        activation.active = ranges.merge([...activation.active, ...added]);
+        if (activation.active.length > MAX_RANGES) v.fail('Too many gaps in this run. Scan the missing bottles first');
+        await this._put(ctx, this._key(ctx, 'activation', batchId), activation);
+        this._emit(ctx, 'UnitsActivated', { batchId, ranges: added });
+        return JSON.stringify(activation);
+    }
+
+    // Labels not scanned by now were spoiled, lost or stolen. They can never be activated afterwards.
+    async finishBottling(ctx, batchId) {
+        const { batch, activation, caller } = await this._bottling(ctx, batchId);
+        const voided = batch.quantity - ranges.countWithin(activation.active, 1, batch.quantity);
+        activation.finishedAt = this._now(ctx);
+        await this._put(ctx, this._key(ctx, 'activation', batchId), activation);
+        if (voided) {
+            // Unscanned bottles can't be dispatched, so they are all still in the producer's original lot.
+            const lot = await this._lot(ctx, batchId);
+            this._requireHeld(lot, caller);
+            const before = { ...lot };
+            lot.quantity = ranges.countWithin(activation.active, lot.from, lot.to);
+            if (lot.quantity === 0) lot.status = 'CONSUMED';
+            lot.trail.push(this._step(ctx, 'VOIDED', caller.id, null, voided));
+            await this._putLot(ctx, lot, before);
+        }
+        this._emit(ctx, 'BottlingFinished', { batchId, voided });
+        return JSON.stringify({ ...activation, voided });
+    }
+
+    async listActivations(ctx) {
+        return JSON.stringify((await this._scan(ctx, 'activation', [])).map((r) => r.value));
+    }
+
+    async _bottling(ctx, batchId) {
+        const caller = await this._caller(ctx, PRODUCERS, 'line');
+        const batch = await this._batch(ctx, batchId);
+        if (batch.producer !== caller.id) v.fail(`Batch ${batchId} is not made by ${caller.id}`);
+        if (batch.unit !== 'BOTTLE') v.fail(`Batch ${batchId} has no numbered bottles`);
+        const activation = await this._activation(ctx, batchId);
+        if (activation.finishedAt) v.fail(`Bottling of ${batchId} is finished`);
+        return { caller, batch, activation };
+    }
+
+    // Batches made before activation existed have no record, so their labels count as never activated.
+    async _activation(ctx, batchId) {
+        return await this._get(ctx, this._key(ctx, 'activation', batchId)) || { batchId, active: [], finishedAt: null };
+    }
+
     // ---- Custody: a transfer completes only when the receiver confirms it ----
 
     async dispatchLot(ctx, lotId, recipientId, quantityArg) {
         const caller = await this._caller(ctx);
         const lot = await this._lot(ctx, lotId);
         this._requireHeld(lot, caller);
-        await this._requireNotRecalled(ctx, await this._batch(ctx, lot.batchId));
+        const batch = await this._batch(ctx, lot.batchId);
+        await this._requireNotRecalled(ctx, batch);
         const recipient = await this._participant(ctx, recipientId);
         if (recipient.id === caller.id) v.fail('You already hold this lot');
         this._requireActive(ctx, recipient);
         const quantity = v.count(quantityArg, 'Quantity');
         if (quantity > lot.quantity) v.fail(`Lot ${lotId} has only ${lot.quantity} left`);
+        let last = null;
+        if (batch.unit === 'BOTTLE') {
+            const activation = await this._activation(ctx, batch.id);
+            const ready = ranges.ready(activation, lot);
+            if (quantity > ready) v.fail(`Only ${ready} bottles from number ${lot.from} are activated. Scan the rest or finish the bottling run`);
+            last = ranges.reach(activation.active, lot.from, quantity);
+        }
 
         const before = { ...lot };
         let moving = lot;
@@ -193,13 +261,13 @@ class TraceContract extends Contract {
                 id: v.lotId(`${lot.id}.${lot.splits}`, 'New lot id'),
                 parent: lot.id,
                 quantity,
-                to: lot.from === null ? null : lot.from + quantity - 1,
+                to: last,
                 splits: 0,
                 trail: [...lot.trail],
             };
             movingBefore = null;
             lot.quantity -= quantity;
-            if (lot.from !== null) lot.from += quantity;
+            if (last !== null) lot.from = last + 1;
             await this._putLot(ctx, lot, before);
         }
         moving.status = 'IN_TRANSIT';
@@ -284,6 +352,7 @@ class TraceContract extends Contract {
         const lot = (await this._lotsOf(ctx, batchId)).find((l) => serial >= l.from && serial <= l.to);
         if (!lot) v.fail(`No lot covers ${batchId} number ${serial}`);
         const holder = await this._participant(ctx, lot.holder);
+        const { active } = await this._activation(ctx, batchId);
         const ancestors = await this._ancestors(ctx, batch);
         return JSON.stringify({
             batch,
@@ -291,6 +360,7 @@ class TraceContract extends Contract {
             lot,
             holder,
             producer: await this._participant(ctx, batch.producer),
+            activated: ranges.has(active, serial),
             onSale: holder.kind === 'RETAILER' && lot.status === 'HELD',
             recalledBy: this._recalled([batch, ...ancestors]),
             claim: await this._get(ctx, this._key(ctx, 'claim', batchId, String(serial))),
@@ -308,6 +378,9 @@ class TraceContract extends Contract {
         }
         const leaf = leafHash(batchId, serial, v.text(secret, 'Scratch code', 64));
         if (!verifyProof(leaf, proof, batch.merkleRoot)) v.fail('CODE_MISMATCH: this scratch code was never issued for this bottle');
+
+        const { active } = await this._activation(ctx, batchId);
+        if (!ranges.has(active, serial)) v.fail('LABEL_INACTIVE: this label was never activated on the bottling line');
 
         const key = this._key(ctx, 'claim', batchId, String(serial));
         const existing = await this._get(ctx, key);
@@ -340,9 +413,13 @@ class TraceContract extends Contract {
         if (!this._isRegulator(ctx)) v.fail('Only the regulator can do this');
     }
 
-    async _caller(ctx, kinds) {
+    // The bottling line and the office have separate certificates, so whoever prints labels can't bring them to life.
+    async _caller(ctx, kinds, role = null) {
         const id = ctx.clientIdentity.getAttributeValue(PARTICIPANT_ATTR);
         if (!id) v.fail('This identity is not linked to a participant');
+        const actual = ctx.clientIdentity.getAttributeValue(ROLE_ATTR);
+        if (role && actual !== role) v.fail('Only the bottling line can do this');
+        if (!role && actual) v.fail(`A ${actual} login can't do this`);
         const record = await this._participant(ctx, id);
         // Each organisation's CA can put any name in a certificate, so the name counts only from its own MSP.
         if (record.mspId !== ctx.clientIdentity.getMSPID()) {

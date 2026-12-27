@@ -12,6 +12,7 @@ const { createApp } = require('../app');
 const run = Date.now().toString(36).toUpperCase();
 const token = (name) => ledger.users().find((u) => u.name === name).token;
 const [D, M, R, F, C, REG] = ['TWIGA-DISTILLERS', 'BARABARA-MOVERS', 'MAMA-ATIENO', 'WANJIKU-FARM', 'MLIMA-COOP', 'kra-officer'];
+const LINE = 'line-TWIGA-DISTILLERS';
 let base;
 let failed = 0;
 
@@ -39,6 +40,9 @@ const move = async (lot, from, to, quantity) => {
     const sent = await http(`/lots/${lot}/dispatch`, { as: from, body: { to, quantity } });
     return http(`/lots/${sent.id}/receive`, { as: to, body: {} });
 };
+const activate = (id, first, last, expect = 200, as = LINE) => http(`/batches/${id}/activate`, {
+    as, expect, body: { serials: Array.from({ length: last - first + 1 }, (_, i) => first + i) },
+});
 const claim = (id, l) => http(`/check/${id}/${l.serial}/claim`, { body: { code: l.code } });
 
 const bottles = (id, quantity, inputs) => ({
@@ -67,6 +71,7 @@ const flows = [
         const id = `MOVE-${run}`;
         await check('custody needs the receiver, and splits track bottle numbers', async () => {
             await http('/batches', { as: D, expect: 201, body: bottles(id, 40) });
+            await activate(id, 1, 40);
             const sent = await http(`/lots/${id}/dispatch`, { as: D, body: { to: M, quantity: 30 } });
             assert.match((await http(`/lots/${sent.id}/receive`, { as: R, expect: 400, body: {} })).error, /not on its way/);
             await http(`/lots/${sent.id}/receive`, { as: M, body: {} });
@@ -81,6 +86,7 @@ const flows = [
         let made;
         await check('labels are issued and stocked', async () => {
             made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
+            await activate(id, 1, 10);
             await move(id, D, R, 10);
         });
         await Promise.all([
@@ -97,6 +103,22 @@ const flows = [
         await check('the regulator sees both reused codes', async () => {
             const { duplicates } = await http('/alerts', { as: REG });
             assert.deepEqual(duplicates.filter((d) => d.batchId === id).map((d) => d.serial).sort(), [1, 5]);
+        });
+    },
+
+    async function activation() {
+        const id = `LINE-${run}`;
+        await check('stolen labels stay dead, and only the line can activate', async () => {
+            const made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
+            assert.match((await activate(id, 1, 10, 400, D)).error, /Only the bottling line/);
+            assert.match((await http(`/lots/${id}/dispatch`, { as: D, expect: 400, body: { to: R, quantity: 1 } })).error, /Only 0 bottles/);
+            await Promise.all([activate(id, 1, 3), activate(id, 5, 8)]);
+            assert.equal((await claim(id, made.labels[8])).verdict.title, 'This label was never activated');
+            assert.equal((await http(`/batches/${id}/finish`, { as: LINE, body: {} })).voided, 3);
+            const sent = await move(id, D, R, 7);
+            assert.equal(sent.quantity, 7);
+            assert.equal((await claim(id, made.labels[7])).verdict.level, 'ok');
+            assert.match((await activate(id, 9, 9, 400)).error, /is finished/);
         });
     },
 

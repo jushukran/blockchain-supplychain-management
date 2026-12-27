@@ -24,15 +24,19 @@ bad ingredient. **Offer this alongside the stamp, and record the stamp range on 
 | More bottles than the spirit allows | Pure alcohol out can't exceed pure alcohol in | Built, for declared spirit |
 | Poisoned ingredient (methanol) | Recalling the spirit warns buyers of every bottle made from it | Built |
 | Off-book production with no label | Only inspection, and buyers who expect a label | Not solvable in software |
-| Label printer or staff leaking codes | Codes activated on the bottling line, split custody | Proposed, step 1 |
+| Stolen, spare or spoiled labels | A label is dead until the bottling line scans it on a filled bottle | Built |
+| Someone copying valid codes at the printer | The first use wins, so a fake can beat the real bottle. The named shop and reuse alerts help | Partly; see step 2 |
 
 ## Cryptography, cheapest first
 
 1. **Merkle tree of scratch codes (built).** Each label has a random 12-character code, about 59 bits. The
    batch puts one 32-byte root on the ledger, whether it has 10 bottles or 200,000. Checking a code reveals
    nothing about the others, and the server keeps only hashes, so a stolen database can't print labels.
-2. **Activation on the bottling line.** Labels stay dead until a scanner sees them on a filled bottle. Stolen
-   or surplus rolls are then worthless. Do this first: insiders with valid labels defeat everything else.
+2. **Activation on the bottling line (built).** Labels stay dead until a scanner sees them on a filled bottle,
+   and finishing a run kills the rest for good. The office that prints labels can't activate them, and the line
+   can't print or dispatch. **Limit:** it stops stolen labels, not stolen codes. Someone who copies the label
+   file holds codes that go live with the real bottles. Close that by printing on the line itself, or by having
+   the printer receive the file encrypted, and by keeping the file off office computers.
 3. **Signed QR codes (Ed25519).** The manufacturer signs the batch and bottle number inside the QR. Inspectors
    can reject invented labels with no signal. It does not stop copying, so it adds to the scratch code.
 4. **NFC tags for premium spirits.** An NTAG 424 DNA chip produces a new signed message on every tap, so
@@ -91,7 +95,7 @@ adds cost and no trust.
 
 1. **Pilot terms.** One distiller, one distributor and about ten shops, with KRA's view on running beside the
    stamp. This decides more than any code.
-2. **Label activation and cap seals.** The largest remaining hole.
+2. **Cap seals, and protecting the label file.** The largest remaining holes, now that activation is built.
 3. **SMS or USSD checks, and Swahili.** Many buyers of the riskiest cheap spirits have no smartphone.
 4. **Real sign-in.** Access tokens are fine for a demo, not for licensed businesses.
 5. **Field app (Expo).** Scan to receive, working offline and syncing later. Reuse the app starter's

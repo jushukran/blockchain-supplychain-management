@@ -8,6 +8,7 @@ const m = require('../lib/merkle');
 
 const REG = { msp: 'Org1MSP', attrs: { 'trace.role': 'regulator' } };
 const as = (id, msp = 'Org2MSP') => ({ msp, attrs: { 'trace.participant': id } });
+const line = (id, msp = 'Org2MSP') => ({ msp, attrs: { 'trace.participant': id, 'trace.role': 'line' } });
 const PUBLIC = { msp: 'Org1MSP' };
 
 const people = [
@@ -41,6 +42,13 @@ const spirit = (id, ml, extra = {}) => JSON.stringify({
 });
 const claim = (l, id, n, serial, secret) => l.call(PUBLIC, 'claimUnit', id, serial, secret,
     JSON.stringify(m.proofFor(treeFor(id, n), serial - 1)));
+// Most tests are about what happens after bottling, so they start from a fully scanned batch.
+async function bottle(l, json) {
+    const { id, quantity } = JSON.parse(json);
+    await l.call(as('DISTILLER'), 'createBatch', json);
+    await l.call(line('DISTILLER'), 'activateUnits', id, JSON.stringify([[1, quantity]]));
+}
+const activate = (l, ...rs) => l.call(line('DISTILLER'), 'activateUnits', 'GIN1', JSON.stringify(rs));
 async function move(l, lot, from, to, q) {
     const sent = await l.call(as(from), 'dispatchLot', lot, to, q);
     return l.call(as(to), 'receiveLot', sent.id, '');
@@ -69,7 +77,7 @@ test('alcohol needs a manufacturer and a label root', async () => {
 
 test('suspended and expired participants are blocked', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await l.call(REG, 'setParticipantStatus', 'MOVERS', 'SUSPENDED', 'Selling fakes');
     await assert.rejects(l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'MOVERS', 5), /suspended/);
     await l.call(REG, 'renewLicence', 'DISTILLER', 'L-2', '2026-12-26');
@@ -80,7 +88,7 @@ test('suspended and expired participants are blocked', async () => {
 
 test('custody changes only when the receiver confirms', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await assert.rejects(l.call(as('DUKA'), 'dispatchLot', 'GIN1', 'BAR', 5), /not held by DUKA/);
     const sent = await l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'MOVERS', 100);
     assert.equal(sent.holder, 'DISTILLER');
@@ -95,7 +103,7 @@ test('custody changes only when the receiver confirms', async () => {
 
 test('reject returns goods, and cancel frees goods sent to a suspended receiver', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 100);
     assert.equal((await l.call(as('DUKA'), 'rejectLot', 'GIN1', 'Seals broken')).holder, 'DISTILLER');
     await l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 100);
@@ -108,7 +116,7 @@ test('reject returns goods, and cancel frees goods sent to a suspended receiver'
 
 test('splits cover every bottle exactly once', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await move(l, 'GIN1', 'DISTILLER', 'MOVERS', 60);
     await move(l, 'GIN1.1', 'MOVERS', 'DUKA', 10);
     await move(l, 'GIN1.1', 'MOVERS', 'BAR', 20);
@@ -126,7 +134,7 @@ test('splits cover every bottle exactly once', async () => {
 
 test('a batch named like a split cannot overwrite it', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await assert.rejects(l.call(as('DISTILLER'), 'createBatch', bottled('GIN1')), /already exists/);
     await assert.rejects(l.call(as('DISTILLER'), 'createBatch', bottled('GIN1.1')), /Batch id must be/);
 });
@@ -150,13 +158,13 @@ test('alcohol is balanced on pure alcohol, at the exact limit', async () => {
     // 12,500 ml at 96% is 12,000 ml of pure alcohol; a 750 ml bottle at 40% holds 300 ml, so 40 bottles is the limit.
     const inputs = [{ lotId: 'SPIRIT', quantity: 12500 }];
     await assert.rejects(l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 41, { inputs })), /more pure alcohol/);
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 40, { inputs }));
+    await bottle(l, bottled('GIN1', 40, { inputs }));
 });
 
 test('recalling an ingredient reaches the finished bottles', async () => {
     const l = await setup();
     await l.call(as('DISTILLER'), 'createBatch', spirit('SPIRIT', 100000));
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 40, { inputs: [{ lotId: 'SPIRIT', quantity: 50000 }] }));
+    await bottle(l, bottled('GIN1', 40, { inputs: [{ lotId: 'SPIRIT', quantity: 50000 }] }));
     await assert.rejects(l.call(as('DUKA'), 'recallBatch', 'SPIRIT', 'x'), /Only the producer or the regulator/);
     await l.call(REG, 'recallBatch', 'SPIRIT', 'Methanol found');
     assert.deepEqual((await l.call(PUBLIC, 'checkUnit', 'GIN1', 1)).recalledBy.map((r) => [r.id, r.reason]), [['SPIRIT', 'Methanol found']]);
@@ -166,7 +174,7 @@ test('recalling an ingredient reaches the finished bottles', async () => {
 
 test('a bottle can be opened as genuine once', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     await assert.rejects(claim(l, 'GIN1', 100, 7, 'SECRET8'), /CODE_MISMATCH/);
     assert.equal((await l.call(PUBLIC, 'checkUnit', 'GIN1', 7)).claim, null);
     assert.equal((await claim(l, 'GIN1', 100, 7, 'SECRET7')).first, true);
@@ -180,11 +188,75 @@ test('a bottle can be opened as genuine once', async () => {
 
 test('onSale is true only for goods a retailer has received', async () => {
     const l = await setup();
-    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    await bottle(l, bottled('GIN1'));
     const onSale = async () => (await l.call(PUBLIC, 'checkUnit', 'GIN1', 1)).onSale;
     assert.equal(await onSale(), false);
     await l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 10);
     assert.equal(await onSale(), false);
     await l.call(as('DUKA'), 'receiveLot', 'GIN1.1', '');
     assert.equal(await onSale(), true);
+});
+
+test('labels are dead until the line scans them', async () => {
+    const l = await setup();
+    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    assert.equal((await l.call(PUBLIC, 'checkUnit', 'GIN1', 7)).activated, false);
+    await assert.rejects(claim(l, 'GIN1', 100, 7, 'SECRET7'), /LABEL_INACTIVE/);
+    await assert.rejects(l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 1), /Only 0 bottles/);
+    await activate(l, [7, 7]);
+    assert.equal((await l.call(PUBLIC, 'checkUnit', 'GIN1', 7)).activated, true);
+    await assert.rejects(claim(l, 'GIN1', 100, 8, 'SECRET8'), /LABEL_INACTIVE/);
+    assert.equal((await claim(l, 'GIN1', 100, 7, 'SECRET7')).first, true);
+});
+
+test('the office cannot activate, and the line cannot do anything else', async () => {
+    const l = await setup();
+    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    const all = JSON.stringify([[1, 100]]);
+    await assert.rejects(l.call(as('DISTILLER'), 'activateUnits', 'GIN1', all), /Only the bottling line/);
+    await assert.rejects(l.call(as('DISTILLER'), 'finishBottling', 'GIN1'), /Only the bottling line/);
+    await assert.rejects(l.call(REG, 'activateUnits', 'GIN1', all), /not linked/);
+    await assert.rejects(l.call(line('MILLER'), 'activateUnits', 'GIN1', all), /not made by MILLER/);
+    await assert.rejects(l.call(line('DISTILLER', 'Org1MSP'), 'activateUnits', 'GIN1', all), /not registered under Org1MSP/);
+    await assert.rejects(l.call(line('DISTILLER'), 'createBatch', bottled('GIN2')), /line login can't/);
+    await activate(l, [1, 100]);
+    await assert.rejects(l.call(line('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 5), /line login can't/);
+    await assert.rejects(l.call(line('DISTILLER'), 'recallBatch', 'GIN1', 'x'), /line login can't/);
+});
+
+test('only scanned bottles leave, and finishing kills the rest for good', async () => {
+    const l = await setup();
+    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 10));
+    await activate(l, [1, 3], [5, 8]);
+    await assert.rejects(l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 4), /Only 3 bottles from number 1/);
+    await move(l, 'GIN1', 'DISTILLER', 'DUKA', 2);
+    const done = await l.call(line('DISTILLER'), 'finishBottling', 'GIN1');
+    assert.equal(done.voided, 3);
+    await assert.rejects(activate(l, [4, 4]), /is finished/);
+    await assert.rejects(l.call(line('DISTILLER'), 'finishBottling', 'GIN1'), /is finished/);
+    // Left at the plant: 3, 5, 6, 7, 8. Three good bottles reach number 6, stepping over the dead 4.
+    const sent = await move(l, 'GIN1', 'DISTILLER', 'BAR', 3);
+    assert.deepEqual([sent.from, sent.to, sent.quantity], [3, 6, 3]);
+    const rest = await move(l, 'GIN1', 'DISTILLER', 'BAR', 2);
+    assert.deepEqual([rest.id, rest.from, rest.to, rest.quantity], ['GIN1', 7, 10, 2]);
+    await assert.rejects(claim(l, 'GIN1', 10, 4, 'SECRET4'), /LABEL_INACTIVE/);
+    const onward = await move(l, 'GIN1.2', 'BAR', 'DUKA', 2);
+    assert.deepEqual([onward.from, onward.to], [3, 5]);
+});
+
+test('finishing with nothing scanned empties the lot', async () => {
+    const l = await setup();
+    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    assert.equal((await l.call(line('DISTILLER'), 'finishBottling', 'GIN1')).voided, 100);
+    assert.deepEqual(await l.call(PUBLIC, 'listLots', 'DISTILLER'), []);
+});
+
+test('activation refuses bad numbers, recalled batches and bulk stock', async () => {
+    const l = await setup();
+    await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
+    for (const bad of [[], [[0, 5]], [[1, 101]], [[5, 4]], [[1]], ['1'], [[1.5, 2]]]) await assert.rejects(activate(l, ...bad), JSON.stringify(bad));
+    await l.call(as('DISTILLER'), 'createBatch', spirit('SPIRIT', 1000));
+    await assert.rejects(l.call(line('DISTILLER'), 'activateUnits', 'SPIRIT', '[[1,2]]'), /no numbered bottles/);
+    await l.call(REG, 'recallBatch', 'GIN1', 'x');
+    await assert.rejects(activate(l, [1, 5]), /recall of GIN1/);
 });

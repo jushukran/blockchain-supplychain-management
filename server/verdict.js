@@ -5,6 +5,9 @@ function forScan(unit) {
     if (unit.recalledBy.length) {
         return { level: 'danger', title: 'Recalled. Do not drink or eat this', detail: unit.recalledBy.map((r) => r.reason).join('; ') };
     }
+    if (!unit.activated) {
+        return { level: 'danger', reason: 'inactive', title: 'This label was never activated', detail: 'The maker has not confirmed putting it on a filled bottle. It may be stolen or spoiled. Do not buy it.' };
+    }
     if (unit.claim) {
         return { level: 'danger', title: 'This bottle was already opened', detail: `Its scratch code was used on ${unit.claim.at.slice(0, 10)}. If yours was sealed, it may be a refill or a copy.` };
     }

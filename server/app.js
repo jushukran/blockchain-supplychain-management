@@ -3,9 +3,11 @@
 const path = require('node:path');
 const express = require('express');
 const QRCode = require('qrcode');
+const ranges = require('../contract/lib/ranges');
 const labels = require('./labels');
 const verdict = require('./verdict');
 
+const MAX_SCANS = 5000;
 const UNIT_PATH = /^[A-Z0-9][A-Z0-9-]{1,47}$/;
 
 function httpError(status, message) {
@@ -79,7 +81,7 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         unitVolumeMl: unit.batch.unitVolumeMl,
         seller: unit.onSale ? { name: unit.holder.name, county: unit.holder.county } : null,
         journey: unit.lot.trail.filter((s) => ['PRODUCED', 'RECEIVED'].includes(s.action)).map((s) => ({ action: s.action, at: s.at })),
-        canClaim: !unit.claim,
+        canClaim: unit.activated && !unit.claim,
     });
 
     app.get('/api/check/:batch/:serial', limiter(60, 60000), async (req, res) => {
@@ -89,7 +91,7 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
             throw e;
         });
         const result = verdict.forScan(unit);
-        record('SCAN', id, result.level);
+        record('SCAN', id, result.reason || result.level);
         res.json(publicView(unit, result));
     });
 
@@ -102,6 +104,12 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         try {
             outcome = await ledger.submit(consumer(), 'claimUnit', id.batch, id.serial, labels.normaliseCode(req.body.code), proof);
         } catch (e) {
+            if (/LABEL_INACTIVE/.test(e.message)) {
+                const result = verdict.forScan({ ...unit, activated: false });
+                record('CLAIM', id, 'inactive');
+                res.json(publicView({ ...unit, activated: false }, result));
+                return;
+            }
             if (!/CODE_MISMATCH|Scratch code/.test(e.message)) throw e;
             record('CLAIM', id, 'mismatch');
             res.json({ verdict: { level: 'danger', title: 'This code does not match', detail: 'Check your typing. If it is right, the label is fake.' }, canClaim: true });
@@ -138,12 +146,13 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         const participants = await ledger.query(req.user, 'listParticipants');
         res.json({
             type: req.user.type,
-            participant: participants.find((p) => p.id === req.user.name) || null,
+            participant: participants.find((p) => p.id === req.user.participant) || null,
             participants: participants.map(({ id, name, kind, county, status }) => ({ id, name, kind, county, status })),
         });
     });
     api.get('/lots', async (req, res) => {
-        const lots = req.user.type === 'participant' ? await ledger.query(req.user, 'listLots', req.user.name) : [];
+        const lots = req.user.type === 'participant' ? await ledger.query(req.user, 'listLots', req.user.participant) : [];
+        const activations = new Map((await ledger.query(req.user, 'listActivations')).map((a) => [a.batchId, a]));
         const batches = new Map((await ledger.query(req.user, 'listBatches')).map((b) => [b.id, b]));
         const recalled = (id, seen = new Set()) => {
             if (seen.has(id)) return false;
@@ -153,7 +162,9 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         };
         res.json(lots.map((lot) => {
             const { product, unit, category } = batches.get(lot.batchId);
-            return { ...lot, product, unit, category, recalled: recalled(lot.batchId) };
+            const activation = activations.get(lot.batchId) || { active: [], finishedAt: null };
+            const ready = unit === 'BOTTLE' ? ranges.ready(activation, lot) : lot.quantity;
+            return { ...lot, product, unit, category, ready, recalled: recalled(lot.batchId) };
         }));
     });
     api.get('/trace/:batch', async (req, res) => res.json(await ledger.query(req.user, 'trace', req.params.batch)));
@@ -176,6 +187,23 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
             })),
         });
     });
+    api.get('/bottling', async (req, res) => {
+        const activations = new Map((await ledger.query(req.user, 'listActivations')).map((a) => [a.batchId, a]));
+        const mine = (await ledger.query(req.user, 'listBatches'))
+            .filter((b) => b.producer === req.user.participant && b.unit === 'BOTTLE' && b.status === 'ACTIVE');
+        res.json(mine.map((b) => {
+            const { active, finishedAt } = activations.get(b.id) || { active: [], finishedAt: null };
+            return { id: b.id, product: b.product, quantity: b.quantity, activated: ranges.countWithin(active, 1, b.quantity), finishedAt };
+        }).filter((b) => !b.finishedAt));
+    });
+    api.post('/batches/:id/activate', async (req, res) => {
+        const { serials } = req.body;
+        if (!Array.isArray(serials) || !serials.length || serials.length > MAX_SCANS || !serials.every(Number.isSafeInteger)) {
+            throw httpError(400, `Send 1 to ${MAX_SCANS} bottle numbers`);
+        }
+        res.json(await ledger.submit(req.user, 'activateUnits', req.params.id, ranges.fromNumbers(serials)));
+    });
+    api.post('/batches/:id/finish', async (req, res) => res.json(await ledger.submit(req.user, 'finishBottling', req.params.id)));
     api.post('/lots/:id/dispatch', async (req, res) => res.json(
         await ledger.submit(req.user, 'dispatchLot', req.params.id, req.body.to, req.body.quantity)));
     for (const [action, fn] of [['receive', 'receiveLot'], ['reject', 'rejectLot'], ['cancel', 'cancelDispatch']]) {
@@ -194,7 +222,7 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         res.json({
             duplicates: await ledger.query(req.user, 'listDuplicateClaims'),
             suspicious: db.prepare(`SELECT batch_id AS batchId, serial, kind, outcome, COUNT(*) AS times, MAX(at) AS lastAt
-                FROM scans WHERE outcome IN ('unknown', 'mismatch', 'warn', 'danger') GROUP BY batch_id, serial, kind, outcome
+                FROM scans WHERE outcome IN ('unknown', 'mismatch', 'inactive', 'warn', 'danger') GROUP BY batch_id, serial, kind, outcome
                 ORDER BY lastAt DESC LIMIT 100`).all(),
             reports: db.prepare('SELECT at, batch_id AS batchId, serial, place, note FROM reports ORDER BY id DESC LIMIT 100').all(),
         });

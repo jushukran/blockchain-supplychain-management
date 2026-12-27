@@ -14,9 +14,11 @@ const PUBLIC_URL = 'http://trace.test';
 
 async function start(t, options = {}) {
     const fake = new FakeLedger(new TraceContract());
-    const user = (name, type = 'participant') => ({ name, type, token: `token-${name}` });
+    const user = (name, type = 'participant') => ({ name, participant: name, type, token: `token-${name}` });
     const users = [user('OFFICER', 'regulator'), user('DISTILLER'), user('DUKA'), { name: 'public', type: 'public', token: 'token-public' }];
-    const who = (u) => (u.type === 'participant'
+    users.push({ name: 'LINE', participant: 'DISTILLER', type: 'line', token: 'token-LINE' });
+    const who = (u) => (u.type === 'line'
+        ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.participant, 'trace.role': 'line' } } : u.type === 'participant'
         ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.name } }
         : { msp: 'Org1MSP', attrs: { 'trace.role': u.type } });
     const call = async (u, fn, ...args) => {
@@ -59,8 +61,10 @@ async function start(t, options = {}) {
 const gin = (id = 'GIN1') => ({
     id, category: 'ALCOHOL', unit: 'BOTTLE', quantity: 5, unitVolumeMl: 750, abv: 4000, product: 'Gin', origin: 'Nakuru', producedOn: '2026-12-01',
 });
+const activate = (s, serials, expect = 200, as = 'LINE') => s.http('/batches/GIN1/activate', { as, body: { serials }, expect });
 async function stocked(s) {
     const made = await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
+    await activate(s, [1, 2, 3, 4, 5]);
     await s.http('/lots/GIN1/dispatch', { as: 'DISTILLER', body: { to: 'DUKA', quantity: 5 } });
     await s.http('/lots/GIN1/receive', { as: 'DUKA', body: {} });
     return made;
@@ -83,6 +87,7 @@ test('a bottle goes from registered, to genuine once, to already opened', async 
 test('a scan alone never says genuine, and a bottle still at the plant is flagged', async (t) => {
     const s = await start(t);
     const made = await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
+    await activate(s, [1]);
     assert.equal((await s.http('/check/GIN1/1')).verdict.level, 'warn');
     const r = await s.http('/check/GIN1/1/claim', { body: { code: made.labels[0].code } });
     assert.equal(r.verdict.level, 'warn');
@@ -147,4 +152,31 @@ test('guessing scratch codes is rate limited', async (t) => {
     await stocked(s);
     for (let i = 0; i < 3; i += 1) await s.http('/check/GIN1/1/claim', { body: { code: 'WRONG' } });
     await s.http('/check/GIN1/1/claim', { body: { code: 'WRONG' }, expect: 429 });
+});
+
+test('a stolen label is refused, even with its real scratch code, and the regulator sees it', async (t) => {
+    const s = await start(t);
+    const made = await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
+    await activate(s, [1, 2, 4]);
+    const scan = await s.http('/check/GIN1/3');
+    assert.deepEqual([scan.verdict.title, scan.canClaim], ['This label was never activated', false]);
+    const claimed = await s.http('/check/GIN1/3/claim', { body: { code: made.labels[2].code } });
+    assert.equal(claimed.verdict.title, 'This label was never activated');
+    const { suspicious } = await s.http('/alerts', { as: 'OFFICER' });
+    assert.deepEqual(suspicious.map((x) => [x.serial, x.outcome, x.times]), [[3, 'inactive', 1], [3, 'inactive', 1]]);
+});
+
+test('the line sees its open runs, and stock shows what can leave', async (t) => {
+    const s = await start(t);
+    await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
+    const ready = async () => (await s.http('/lots', { as: 'DISTILLER' })).map((l) => [l.quantity, l.ready]);
+    assert.deepEqual(await ready(), [[5, 0]]);
+    await activate(s, [1, 2, 4]);
+    assert.deepEqual(await ready(), [[5, 2]]);
+    assert.equal((await s.http('/bottling', { as: 'LINE' }))[0].activated, 3);
+    await activate(s, [5], 400, 'DISTILLER');
+    for (const bad of [[], [6], ['1'], [0]]) await activate(s, bad, 400);
+    assert.equal((await s.http('/batches/GIN1/finish', { as: 'LINE', body: {} })).voided, 2);
+    assert.deepEqual(await ready(), [[3, 3]]);
+    assert.deepEqual(await s.http('/bottling', { as: 'LINE' }), []);
 });
