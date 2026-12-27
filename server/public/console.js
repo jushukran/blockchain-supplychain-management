@@ -93,7 +93,7 @@ function lotCard(lot) {
     return { note };
   };
   const { recalled } = lot;
-  const others = me.participants.filter((p) => p.id !== me.participant.id && p.status === 'ACTIVE');
+  const others = me.participants.filter((p) => p.id !== me.participant.id && p.status === 'ACTIVE' && p.kind !== 'PRINTER');
   return h('article', { className: 'card lot' },
     h('div', { className: 'row between' },
       h('h3', {}, lot.product),
@@ -120,23 +120,20 @@ function lotCard(lot) {
     h('button', {}, 'Dispatch')));
 }
 
-function showLabels(batch, labels) {
-  const csv = ['serial,url,scratch_code', ...labels.map((l) => `${l.serial},${l.url},${l.code}`)].join('\n');
-  const link = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: `${batch.id}.labels.csv` }, 'Download all labels (CSV)');
-  const samples = h('div', { className: 'labels' });
+async function downloadLabels(id) {
+  const res = await fetch(`/api/batches/${encodeURIComponent(id)}/labels`, { headers: { Authorization: `Bearer ${sessionStorage.token}` } });
+  if (!res.ok) throw Object.assign(new Error((await res.json()).error), { status: res.status });
+  const url = URL.createObjectURL(await res.blob());
+  h('a', { href: url, download: `${id}.labels.age` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function showLabels(batch) {
   $('view').replaceChildren(h('section', { className: 'card stack' },
     h('h2', {}, `${batch.id} is on the ledger`),
-    h('p', { className: 'error' }, 'Download the labels now. The scratch codes are not stored and cannot be shown again.'),
-    link,
-    h('p', { className: 'muted' }, 'Print the QR on the outside and the code under a scratch panel. Labels are dead until the bottling line scans them. First labels:'),
-    samples));
-  return Promise.all(labels.slice(0, 4).map(async (l) => {
-    const res = await fetch(`/api/qr?url=${encodeURIComponent(l.url)}`, { headers: { Authorization: `Bearer ${sessionStorage.token}` } });
-    if (!res.ok) throw new Error('Could not draw the QR codes');
-    const src = `data:image/svg+xml,${encodeURIComponent(await res.text())}`;
-    return h('figure', {}, h('a', { href: l.url, target: '_blank' }, h('img', { src, alt: `QR for bottle ${l.serial}` })),
-      h('figcaption', {}, `Bottle ${l.serial}`, h('br'), h('code', {}, l.code)));
-  })).then((figures) => samples.append(...figures));
+    h('p', {}, `Send the label file to ${nameOf(batch.printer)}. Only they can open it, on the `, h('a', { href: '/printer', target: '_blank' }, 'label printer page'), '.'),
+    button('Download the locked label file', '', () => downloadLabels(batch.id)),
+    h('p', { className: 'muted' }, 'You can download it again later from Trace. Labels are dead until the bottling line scans them.')));
 }
 
 const views = {
@@ -168,9 +165,9 @@ const views = {
         quantity: toBase(d.quantity, d.unit), origin: d.origin, producedOn: d.producedOn,
         abv: alcohol ? Math.round(Number(d.abv) * 100) : undefined,
         unitVolumeMl: d.unit === 'BOTTLE' ? Number(d.unitVolumeMl) : undefined,
-        exciseStamps: d.exciseStamps, certification: d.certification, inputs,
+        printer: d.printer, exciseStamps: d.exciseStamps, certification: d.certification, inputs,
       });
-      if (result.labels) await showLabels(result.batch, result.labels);
+      if (result.batch.labelFile) showLabels(result.batch);
       else await open('stock');
     },
     h('h2', {}, 'Record a new batch'),
@@ -183,6 +180,7 @@ const views = {
       field('Produced on', 'producedOn', { type: 'date', value: today(), max: today() }),
       alcohol && field('Alcohol %', 'abv', { type: 'number', min: '0.01', max: '100', step: '0.01' }),
       alcohol && only('BOTTLE', field('Bottle size (ml)', 'unitVolumeMl', { type: 'number', min: '1', value: '750' })),
+      alcohol && only('BOTTLE', select('Label printer', 'printer', me.participants.filter((p) => p.kind === 'PRINTER' && p.status === 'ACTIVE').map((p) => [p.id, p.name]))),
       alcohol && only('BOTTLE', field('KRA excise stamp range (optional)', 'exciseStamps', { required: false, maxLength: 120 })),
       field('Certification (optional)', 'certification', { required: false, maxLength: 120 })),
     stock.length > 0 && h('h3', {}, 'Made from'),
@@ -192,7 +190,7 @@ const views = {
     h('button', {}, 'Record on the ledger'));
     const sync = () => el.querySelectorAll('[data-units]').forEach((x) => {
       x.hidden = x.dataset.units !== el.elements.unit.value;
-      x.querySelector('input').disabled = x.hidden;
+      x.querySelector('input, select').disabled = x.hidden;
     });
     el.elements.unit.addEventListener('change', sync);
     sync();
@@ -271,6 +269,8 @@ const views = {
           h('p', {}, `${amount(t.batch.quantity, t.batch.unit)} made by ${nameOf(t.batch.producer)} at ${t.batch.origin} on ${t.batch.producedOn}`),
           ...t.recalledBy.map((r) => h('p', { className: 'error' }, `${r.product} (${r.id}): ${r.reason}`)),
           h('p', {}, h('strong', {}, 'Made from: '), t.ancestors.map((a) => `${a.product} (${a.id}, ${nameOf(a.producer)})`).join(', ') || 'no ingredients declared'),
+          t.batch.labelFile && me.type === 'participant' && t.batch.producer === me.participant.id
+            && button('Download the locked label file', 'quiet', () => downloadLabels(t.batch.id)),
           canRecall && button('Recall this batch', 'danger', async () => {
             const reason = prompt(`Recall ${t.batch.id}? Buyers will be warned, and it can't be undone. Reason:`);
             if (!reason) throw new Error('A reason is needed');
@@ -303,9 +303,10 @@ const views = {
     h('h2', {}, 'License a participant'),
     h('div', { className: 'fields' },
       field('Id', 'id'), field('Name', 'name'),
-      select('Kind', 'kind', ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER'].map((k) => [k, k.toLowerCase()])),
-      field('County', 'county'), field('Licence number', 'licence'), field('Licence expires', 'licenceExpires', { type: 'date' })),
-    h('p', { className: 'small muted' }, 'They also need a certificate: run network/enrol.sh participant <id>.'),
+      select('Kind', 'kind', ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER', 'PRINTER'].map((k) => [k, k.toLowerCase()])),
+      field('County', 'county'), field('Licence number', 'licence'), field('Licence expires', 'licenceExpires', { type: 'date' }),
+      field('Public key (label printers only)', 'publicKey', { required: false, placeholder: 'age1…' })),
+    h('p', { className: 'small muted' }, 'They also need a certificate: run network/enrol.sh participant <id>. Label printers don\'t; confirm their public key with them by phone.'),
     h('button', {}, 'Register')),
   ]],
 

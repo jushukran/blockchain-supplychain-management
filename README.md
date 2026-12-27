@@ -9,6 +9,7 @@ Hyperledger Composer was retired. No code is shared with it.
 ## What it does
 
 - **Producers** record batches and what they were made from. Bottles get a QR code and a hidden scratch code.
+- **Label printers** open each label file with their own key at `/printer`. The producer's office can't read it.
 - **The bottling line** scans each filled bottle. Until then its label is dead, so stolen labels are worthless.
 - **Traders** hand stock over. A transfer counts only when the receiver confirms it.
 - **Buyers** scan the QR to see what the bottle should be and who should be selling it, then scratch and
@@ -33,6 +34,7 @@ You need Docker, `jq`, and Node 24 (`nvm use`).
 
 Each user's access token is in `network/wallet/<name>/identity.json`. Try `TWIGA-DISTILLERS`, `MAMA-ATIENO`
 (a shop), `kra-officer`, and `line-TWIGA-DISTILLERS` (the bottling line).
+The demo print shop's key file and passphrase are in `network/wallet/CHAPA-PRINTERS/`.
 
 `net.sh stop` pauses the network and keeps the ledger. `net.sh deploy` upgrades the contract.
 `net.sh reset --delete-ledger` wipes this project's network only. Never run the sample's own `network.sh down`:

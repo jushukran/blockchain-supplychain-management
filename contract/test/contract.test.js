@@ -13,14 +13,15 @@ const PUBLIC = { msp: 'Org1MSP' };
 
 const people = [
     ['WANJIKU', 'FARMER'], ['KIAMBU-COOP', 'COOPERATIVE'], ['MILLER', 'PROCESSOR'], ['DISTILLER', 'MANUFACTURER'],
-    ['MOVERS', 'DISTRIBUTOR'], ['DUKA', 'RETAILER'], ['BAR', 'RETAILER'],
+    ['MOVERS', 'DISTRIBUTOR'], ['DUKA', 'RETAILER'], ['BAR', 'RETAILER'], ['CHAPA', 'PRINTER'],
 ];
+const KEY = `age1${'q'.repeat(58)}`;
 
 async function setup() {
     const l = new FakeLedger(new TraceContract());
     for (const [id, kind] of people) {
         await l.call(REG, 'registerParticipant', JSON.stringify({
-            id, kind, name: id, county: 'Kiambu', mspId: 'Org2MSP', licence: 'L-1', licenceExpires: '2027-06-30',
+            id, kind, name: id, county: 'Kiambu', mspId: 'Org2MSP', licence: 'L-1', licenceExpires: '2027-06-30', ...(kind === 'PRINTER' && { publicKey: KEY }),
         }));
     }
     return l;
@@ -34,7 +35,7 @@ const secrets = (n) => Array.from({ length: n }, (_, i) => `SECRET${i + 1}`);
 const treeFor = (id, n) => m.levels(secrets(n).map((s, i) => m.leafHash(id, i + 1, s)));
 const bottled = (id, n = 100, extra = {}) => JSON.stringify({
     id, category: 'ALCOHOL', unit: 'BOTTLE', quantity: n, unitVolumeMl: 750, abv: 4000, product: 'Gin', origin: 'Nairobi',
-    producedOn: '2026-12-01', merkleRoot: m.rootOf(treeFor(id, n)), ...extra,
+    producedOn: '2026-12-01', merkleRoot: m.rootOf(treeFor(id, n)), printer: 'CHAPA', labelFile: 'a'.repeat(64), ...extra,
 });
 const spirit = (id, ml, extra = {}) => JSON.stringify({
     id, category: 'ALCOHOL', unit: 'MILLILITRE', quantity: ml, abv: 9600, product: 'Neutral spirit', origin: 'Mumias',
@@ -259,4 +260,30 @@ test('activation refuses bad numbers, recalled batches and bulk stock', async ()
     await assert.rejects(l.call(line('DISTILLER'), 'activateUnits', 'SPIRIT', '[[1,2]]'), /no numbered bottles/);
     await l.call(REG, 'recallBatch', 'GIN1', 'x');
     await assert.rejects(activate(l, [1, 5]), /recall of GIN1/);
+});
+
+test('bottled batches need a licensed, active printer and the label file hash', async () => {
+    const l = await setup();
+    const make = (extra) => l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 10, extra));
+    await assert.rejects(make({ printer: undefined }), /Participant id/);
+    await assert.rejects(make({ printer: 'NOBODY' }), /does not exist/);
+    await assert.rejects(make({ printer: 'DISTILLER' }), /not a licensed label printer/);
+    await assert.rejects(make({ labelFile: 'x' }), /encrypted label file/);
+    await l.call(REG, 'setParticipantStatus', 'CHAPA', 'SUSPENDED', 'Leaked codes');
+    await assert.rejects(make({}), /CHAPA is suspended/);
+    await l.call(REG, 'setParticipantStatus', 'CHAPA', 'ACTIVE', 'Cleared');
+    const batch = await make({});
+    assert.deepEqual([batch.printer, batch.labelFile], ['CHAPA', 'a'.repeat(64)]);
+});
+
+test('only the regulator can record a printer key, and printers never hold stock', async () => {
+    const l = await setup();
+    const printer = (publicKey) => JSON.stringify({ id: 'EVIL', kind: 'PRINTER', name: 'E', county: 'X', mspId: 'Org2MSP', licence: 'L', licenceExpires: '2027-01-01', publicKey });
+    await assert.rejects(l.call(as('DISTILLER'), 'registerParticipant', printer(KEY)), /Only the regulator/);
+    for (const bad of [undefined, 'age1short', KEY.toUpperCase(), `AGE-SECRET-KEY-1${'Q'.repeat(58)}`]) {
+        await assert.rejects(l.call(REG, 'registerParticipant', printer(bad)), /needs its public key/);
+    }
+    await bottle(l, bottled('GIN1'));
+    await assert.rejects(l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'CHAPA', 5), /can't receive stock/);
+    await assert.rejects(l.call(as('CHAPA'), 'createBatch', produce('P1')), /printer can't/);
 });

@@ -1,9 +1,10 @@
 'use strict';
 
 const path = require('node:path');
+const esbuild = require('esbuild');
 const express = require('express');
-const QRCode = require('qrcode');
 const ranges = require('../contract/lib/ranges');
+const labelFile = require('./labelFile.mjs');
 const labels = require('./labels');
 const verdict = require('./verdict');
 
@@ -48,6 +49,11 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
 
     const page = (file) => (req, res) => res.sendFile(path.join(__dirname, 'public', file));
     app.get('/v/:batch/:serial', page('verify.html'));
+    app.get('/printer', page('printer.html'));
+    const printerScript = esbuild.buildSync({
+        entryPoints: [path.join(__dirname, 'client', 'printer.js')], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022',
+    }).outputFiles[0].text;
+    app.get('/printer.js', (req, res) => res.type('js').send(printerScript));
 
     const unitOf = (req) => {
         const serial = Number(req.params.serial);
@@ -129,6 +135,15 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         res.status(201).json({ ok: true });
     });
 
+    // Asked by fingerprint, so only someone holding the file learns what the batch is.
+    app.get('/api/label-file/:hash', limiter(30, 60000), async (req, res) => {
+        const batch = (await ledger.query(consumer(), 'listBatches')).find((b) => b.labelFile === req.params.hash);
+        if (!batch) throw httpError(404, 'Do not print this. It is not a label file recorded on the ledger');
+        if (batch.status === 'RECALLED') throw httpError(409, `Do not print this. Batch ${batch.id} is recalled`);
+        const producer = (await ledger.query(consumer(), 'listParticipants')).find((p) => p.id === batch.producer);
+        res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: producer.name });
+    });
+
     // ---- Trade and regulator ----
 
     const api = express.Router();
@@ -172,20 +187,27 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
     api.post('/batches', async (req, res) => {
         const batch = { ...req.body };
         delete batch.merkleRoot;
+        delete batch.labelFile;
         if (batch.unit !== 'BOTTLE') {
             res.status(201).json({ batch: await ledger.submit(req.user, 'createBatch', batch) });
             return;
         }
+        const printer = (await ledger.query(req.user, 'listParticipants')).find((p) => p.id === batch.printer && p.publicKey);
+        if (!printer) throw httpError(400, 'Choose a licensed label printer');
         const made = labels.create(batch.id, batch.quantity);
+        const sealed = await labelFile.seal(made.codes.map((code, i) => (
+            { serial: i + 1, url: `${publicUrl}/v/${batch.id}/${i + 1}`, code: labels.formatCode(code) })), printer.publicKey);
         // Hashes are stored before the ledger write: a batch on the ledger without them could never be checked.
         labels.save(db, made);
-        const saved = await ledger.submit(req.user, 'createBatch', { ...batch, merkleRoot: made.root });
-        res.status(201).json({
-            batch: saved,
-            labels: made.codes.map((code, i) => ({
-                serial: i + 1, url: `${publicUrl}/v/${batch.id}/${i + 1}`, code: labels.formatCode(code),
-            })),
-        });
+        const hash = labels.saveFile(db, sealed);
+        res.status(201).json({ batch: await ledger.submit(req.user, 'createBatch', { ...batch, merkleRoot: made.root, labelFile: hash }) });
+    });
+    api.get('/batches/:id/labels', async (req, res) => {
+        const batch = (await ledger.query(req.user, 'listBatches')).find((b) => b.id === req.params.id);
+        if (!batch || req.user.type !== 'participant' || batch.producer !== req.user.participant) throw httpError(404, 'You have no batch with this id');
+        const sealed = labels.file(db, batch.labelFile);
+        if (!sealed) throw httpError(404, 'There is no label file for this batch');
+        res.attachment(`${batch.id}.labels.age`).type('application/octet-stream').send(sealed);
     });
     api.get('/bottling', async (req, res) => {
         const activations = new Map((await ledger.query(req.user, 'listActivations')).map((a) => [a.batchId, a]));
@@ -226,11 +248,6 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
                 ORDER BY lastAt DESC LIMIT 100`).all(),
             reports: db.prepare('SELECT at, batch_id AS batchId, serial, place, note FROM reports ORDER BY id DESC LIMIT 100').all(),
         });
-    });
-    api.get('/qr', async (req, res) => {
-        const url = String(req.query.url || '');
-        if (!url.startsWith(`${publicUrl}/v/`)) throw httpError(400, 'Only this site\'s label links can be drawn');
-        res.type('svg').send(await QRCode.toString(url, { type: 'svg', margin: 1 }));
     });
     api.use((req, res, next) => next(httpError(404, 'Not found')));
 

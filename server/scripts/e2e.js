@@ -2,10 +2,12 @@
 
 // Drives the real API against the real Fabric network. Each run uses new batch ids, so it can be repeated.
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const ledger = require('../ledger');
+const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
 const { createApp } = require('../app');
 
@@ -13,6 +15,8 @@ const run = Date.now().toString(36).toUpperCase();
 const token = (name) => ledger.users().find((u) => u.name === name).token;
 const [D, M, R, F, C, REG] = ['TWIGA-DISTILLERS', 'BARABARA-MOVERS', 'MAMA-ATIENO', 'WANJIKU-FARM', 'MLIMA-COOP', 'kra-officer'];
 const LINE = 'line-TWIGA-DISTILLERS';
+const wallet = path.join(__dirname, '..', '..', 'network', 'wallet', 'CHAPA-PRINTERS');
+let identity;
 let base;
 let failed = 0;
 
@@ -36,6 +40,14 @@ async function check(name, work) {
         console.log(`FAIL ${name}\n${error.stack}`);
     }
 }
+// Does what the print shop does: fetch the locked file, check it against the ledger, open it with the printer's key.
+async function printed(made) {
+    const res = await fetch(`${base}/api/batches/${made.batch.id}/labels`, { headers: { Authorization: `Bearer ${token(D)}` } });
+    const file = new Uint8Array(await res.arrayBuffer());
+    const hash = crypto.createHash('sha256').update(file).digest('hex');
+    assert.equal((await http(`/label-file/${hash}`)).id, made.batch.id);
+    return (await labelFile.openLabels(file, identity)).rows;
+}
 const move = async (lot, from, to, quantity) => {
     const sent = await http(`/lots/${lot}/dispatch`, { as: from, body: { to, quantity } });
     return http(`/lots/${sent.id}/receive`, { as: to, body: {} });
@@ -46,7 +58,7 @@ const activate = (id, first, last, expect = 200, as = LINE) => http(`/batches/${
 const claim = (id, l) => http(`/check/${id}/${l.serial}/claim`, { body: { code: l.code } });
 
 const bottles = (id, quantity, inputs) => ({
-    id, category: 'ALCOHOL', unit: 'BOTTLE', quantity, unitVolumeMl: 750, abv: 4000, product: 'Twiga Dry Gin', origin: 'Machakos plant', producedOn: '2026-12-20', inputs,
+    id, category: 'ALCOHOL', unit: 'BOTTLE', quantity, unitVolumeMl: 750, abv: 4000, product: 'Twiga Dry Gin', origin: 'Machakos plant', producedOn: '2026-12-20', printer: 'CHAPA-PRINTERS', inputs,
 });
 
 // The flows share no batches, so they run together: Fabric cuts a block every two seconds, and waiting in turn is slow.
@@ -83,20 +95,20 @@ const flows = [
 
     async function claims() {
         const id = `CLAIM-${run}`;
-        let made;
+        let rows;
         await check('labels are issued and stocked', async () => {
-            made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
+            rows = await printed(await http('/batches', { as: D, expect: 201, body: bottles(id, 10) }));
             await activate(id, 1, 10);
             await move(id, D, R, 10);
         });
         await Promise.all([
             check('genuine once, then flagged', async () => {
-                assert.equal((await claim(id, made.labels[0])).verdict.level, 'ok');
-                assert.equal((await claim(id, made.labels[0])).verdict.title, 'This bottle was already opened');
-                assert.equal((await claim(id, { serial: 2, code: made.labels[2].code })).verdict.title, 'This code does not match');
+                assert.equal((await claim(id, rows[0])).verdict.level, 'ok');
+                assert.equal((await claim(id, rows[0])).verdict.title, 'This bottle was already opened');
+                assert.equal((await claim(id, { serial: 2, code: rows[2].code })).verdict.title, 'This code does not match');
             }),
             check('two buyers claiming one code at the same moment: exactly one is genuine', async () => {
-                const both = await Promise.all([claim(id, made.labels[4]), claim(id, made.labels[4])]);
+                const both = await Promise.all([claim(id, rows[4]), claim(id, rows[4])]);
                 assert.deepEqual(both.map((r) => r.verdict.level).sort(), ['danger', 'ok']);
             }),
         ]);
@@ -110,14 +122,16 @@ const flows = [
         const id = `LINE-${run}`;
         await check('stolen labels stay dead, and only the line can activate', async () => {
             const made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
+            const rows = await printed(made);
+            assert.equal(JSON.stringify(made).includes(rows[0].code), false);
             assert.match((await activate(id, 1, 10, 400, D)).error, /Only the bottling line/);
             assert.match((await http(`/lots/${id}/dispatch`, { as: D, expect: 400, body: { to: R, quantity: 1 } })).error, /Only 0 bottles/);
             await Promise.all([activate(id, 1, 3), activate(id, 5, 8)]);
-            assert.equal((await claim(id, made.labels[8])).verdict.title, 'This label was never activated');
+            assert.equal((await claim(id, rows[8])).verdict.title, 'This label was never activated');
             assert.equal((await http(`/batches/${id}/finish`, { as: LINE, body: {} })).voided, 3);
             const sent = await move(id, D, R, 7);
             assert.equal(sent.quantity, 7);
-            assert.equal((await claim(id, made.labels[7])).verdict.level, 'ok');
+            assert.equal((await claim(id, rows[7])).verdict.level, 'ok');
             assert.match((await activate(id, 9, 9, 400)).error, /is finished/);
         });
     },
@@ -144,6 +158,7 @@ const flows = [
 ];
 
 async function main() {
+    identity = await labelFile.unlockKey(fs.readFileSync(path.join(wallet, 'printer-key.age')), fs.readFileSync(path.join(wallet, 'passphrase.txt'), 'utf8'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-e2e-'));
     const db = labels.open(path.join(dir, 'e2e.db'));
     const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000 }).listen(0, '127.0.0.1');

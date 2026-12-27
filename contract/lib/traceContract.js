@@ -6,9 +6,11 @@ const { leafHash, verifyProof } = require('./merkle');
 const ranges = require('./ranges');
 const v = require('./validate');
 
-const KINDS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER'];
+const KINDS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER', 'PRINTER'];
 const PRODUCERS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER'];
 const CATEGORIES = ['PRODUCE', 'ALCOHOL'];
+// An age X25519 public key. Label files are encrypted to it, so only the regulator may record one.
+const PRINTER_KEY = /^age1[02-9ac-hj-np-z]{58}$/;
 const UNITS = ['GRAM', 'MILLILITRE', 'BOTTLE'];
 const MAX_ANCESTRY = 200;
 const MAX_RANGES = 5000;
@@ -37,6 +39,10 @@ class TraceContract extends Contract {
             status: 'ACTIVE',
             registeredAt: this._now(ctx),
         };
+        if (record.kind === 'PRINTER') {
+            if (!PRINTER_KEY.test(p.publicKey || '')) v.fail('A label printer needs its public key, which starts with age1');
+            record.publicKey = p.publicKey;
+        }
         await this._put(ctx, key, record);
         return JSON.stringify(record);
     }
@@ -83,6 +89,12 @@ class TraceContract extends Contract {
         if (serialised && !/^[0-9a-f]{64}$/.test(b.merkleRoot || '')) {
             v.fail('A bottled batch needs the Merkle root of its labels');
         }
+        if (serialised) {
+            if (!/^[0-9a-f]{64}$/.test(b.labelFile || '')) v.fail('A bottled batch needs the hash of its encrypted label file');
+            const printer = await this._participant(ctx, b.printer);
+            if (printer.kind !== 'PRINTER') v.fail(`${printer.id} is not a licensed label printer`);
+            this._requireActive(ctx, printer);
+        }
 
         const batch = {
             id,
@@ -99,6 +111,8 @@ class TraceContract extends Contract {
             exciseStamps: v.optionalText(b.exciseStamps, 'Excise stamp range', 120),
             certification: v.optionalText(b.certification, 'Certification', 120),
             merkleRoot: serialised ? b.merkleRoot : null,
+            printer: serialised ? b.printer : null,
+            labelFile: serialised ? b.labelFile : null,
             inputs: [],
             status: 'ACTIVE',
             createdAt: this._now(ctx),
@@ -239,6 +253,7 @@ class TraceContract extends Contract {
         const batch = await this._batch(ctx, lot.batchId);
         await this._requireNotRecalled(ctx, batch);
         const recipient = await this._participant(ctx, recipientId);
+        if (recipient.kind === 'PRINTER') v.fail('A label printer can\'t receive stock');
         if (recipient.id === caller.id) v.fail('You already hold this lot');
         this._requireActive(ctx, recipient);
         const quantity = v.count(quantityArg, 'Quantity');

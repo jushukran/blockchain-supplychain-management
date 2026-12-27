@@ -7,6 +7,8 @@ network/wallet/
 # Off-chain store and label exports (scratch codes are secrets)
 server/data/
 *.labels.csv
+*.labels.age
+printer-key*.age
 # Holds a machine-specific Node path
 .claude/launch.json
 NOTES.md

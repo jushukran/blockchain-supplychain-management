@@ -17,6 +17,7 @@ function open(file) {
     db.exec(`
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS label_trees (root TEXT PRIMARY KEY, leaves BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS label_files (hash TEXT PRIMARY KEY, file BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS scans (
             id INTEGER PRIMARY KEY, at TEXT NOT NULL, batch_id TEXT NOT NULL, serial INTEGER NOT NULL,
             kind TEXT NOT NULL, outcome TEXT NOT NULL);
@@ -32,7 +33,7 @@ const newCode = () => Array.from({ length: CODE_LENGTH }, () => ALPHABET[crypto.
 const formatCode = (code) => code.match(/.{4}/g).join('-');
 const normaliseCode = (code) => String(code || '').toUpperCase().replace(/[\s-]/g, '');
 
-// The codes are returned once for printing. Only their hashes are kept, so a stolen database can't mint labels.
+// The codes go straight into a file only the printer can open. Hashes are all that is kept in the clear.
 function create(batchId, count) {
     if (!Number.isInteger(count) || count < 1 || count > MAX_LABELS) {
         throw Object.assign(new Error(`A bottled batch must have 1 to ${MAX_LABELS} bottles`), { status: 400 });
@@ -47,6 +48,17 @@ function save(db, { root, leaves }) {
     db.prepare('INSERT INTO label_trees (root, leaves) VALUES (?, ?)').run(root, Buffer.concat(leaves));
 }
 
+function saveFile(db, file) {
+    const hash = crypto.createHash('sha256').update(file).digest('hex');
+    db.prepare('INSERT INTO label_files (hash, file) VALUES (?, ?)').run(hash, file);
+    return hash;
+}
+
+function file(db, hash) {
+    const row = hash && db.prepare('SELECT file FROM label_files WHERE hash = ?').get(hash);
+    return row ? Buffer.from(row.file) : null;
+}
+
 function proof(db, root, serial) {
     const row = db.prepare('SELECT leaves FROM label_trees WHERE root = ?').get(root);
     if (!row) return null;
@@ -57,4 +69,4 @@ function proof(db, root, serial) {
     return merkle.proofFor(merkle.levels(leaves), serial - 1);
 }
 
-module.exports = { open, create, save, proof, formatCode, normaliseCode };
+module.exports = { open, create, save, saveFile, file, proof, formatCode, normaliseCode };

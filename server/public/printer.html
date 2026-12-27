@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Label printer</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="console stack">
+    <h1>Label printer</h1>
+    <p class="muted">Label files open only with your key. Your key and the scratch codes stay in this browser.</p>
+    <form class="card stack" id="open-file">
+      <h2>Open a label file</h2>
+      <div class="fields">
+        <label>Label file (.labels.age) <input type="file" name="labels" accept=".age" required></label>
+        <label>Your key file (printer-key.age) <input type="file" name="key" accept=".age" required></label>
+        <label>Passphrase <input type="password" name="passphrase" autocomplete="off" required></label>
+      </div>
+      <button>Open</button>
+      <p id="open-status" role="status"></p>
+    </form>
+    <section class="card stack" id="result" hidden>
+      <h2 id="batch"></h2>
+      <div class="labels" id="sample"></div>
+      <p class="muted">Print the QR on the outside and the code under a scratch panel across the cap. Delete the saved list when the job is done.</p>
+      <button type="button" id="save-csv">Save the list for the printing machine</button>
+    </section>
+    <form class="card stack" id="make-key">
+      <h2>First time here? Make your key</h2>
+      <div class="fields">
+        <label>Passphrase (12 characters or more) <input type="password" name="passphrase" minlength="12" autocomplete="new-password" required></label>
+        <label>Passphrase again <input type="password" name="repeat" minlength="12" autocomplete="new-password" required></label>
+      </div>
+      <button class="quiet">Make my key</button>
+      <p id="key-status" role="status"></p>
+      <div id="public" hidden>
+        <p><strong>Send this public key to the regulator.</strong> It is safe to share.</p>
+        <p><code id="public-key"></code></p>
+      </div>
+    </form>
+  </main>
+  <script src="/printer.js"></script>
+</body>
+</html>

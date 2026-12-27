@@ -25,7 +25,8 @@ bad ingredient. **Offer this alongside the stamp, and record the stamp range on 
 | Poisoned ingredient (methanol) | Recalling the spirit warns buyers of every bottle made from it | Built |
 | Off-book production with no label | Only inspection, and buyers who expect a label | Not solvable in software |
 | Stolen, spare or spoiled labels | A label is dead until the bottling line scans it on a filled bottle | Built |
-| Someone copying valid codes at the printer | The first use wins, so a fake can beat the real bottle. The named shop and reuse alerts help | Partly; see step 2 |
+| Office staff copying valid codes | The label file is locked to a licensed printer's key; the office never sees a code | Built |
+| The print shop copying valid codes | The first use wins, so a fake can beat the real bottle. The named shop and reuse alerts help | Partly; see step 3 |
 
 ## Cryptography, cheapest first
 
@@ -34,18 +35,20 @@ bad ingredient. **Offer this alongside the stamp, and record the stamp range on 
    nothing about the others, and the server keeps only hashes, so a stolen database can't print labels.
 2. **Activation on the bottling line (built).** Labels stay dead until a scanner sees them on a filled bottle,
    and finishing a run kills the rest for good. The office that prints labels can't activate them, and the line
-   can't print or dispatch. **Limit:** it stops stolen labels, not stolen codes. Someone who copies the label
-   file holds codes that go live with the real bottles. Close that by printing on the line itself, or by having
-   the printer receive the file encrypted, and by keeping the file off office computers.
-3. **Signed QR codes (Ed25519).** The manufacturer signs the batch and bottle number inside the QR. Inspectors
+   can't print or dispatch. **Limit:** it stops stolen labels, not copied codes. Step 3 covers those.
+3. **Locked label files (built).** The server encrypts each file with `age`, a standard format, to the printer's
+   public key. The regulator records that key on the ledger, so the office can't name itself as the printer. The
+   file's fingerprint is on the ledger too, so a swapped file is refused. **Limit:** the server creates the codes
+   and the print shop reads them, so both must be trusted. Printing on the bottling line removes the print shop.
+4. **Signed QR codes (Ed25519).** The manufacturer signs the batch and bottle number inside the QR. Inspectors
    can reject invented labels with no signal. It does not stop copying, so it adds to the scratch code.
-4. **NFC tags for premium spirits.** An NTAG 424 DNA chip produces a new signed message on every tap, so
+5. **NFC tags for premium spirits.** An NTAG 424 DNA chip produces a new signed message on every tap, so
    copying one message is useless. The TagTamper version also reports a broken seal. Plain tags list at
    roughly €0.50 to €0.90 each in small volumes; I found no public TagTamper price. That suits a
    KSh 3,000 whisky and not a KSh 250 spirit.
-5. **Keys in hardware (HSM).** Today certificates are files on one server. Before real use, each organisation
+6. **Keys in hardware (HSM).** Today certificates are files on one server. Before real use, each organisation
    should hold its own keys, with the regulator's in an HSM.
-6. **Clone detection.** One code scanned in Kisumu and Mombasa within an hour is a clone. The scan log exists;
+7. **Clone detection.** One code scanned in Kisumu and Mombasa within an hour is a clone. The scan log exists;
    it needs a coarse location, asked for with consent.
 
 I would not add zero-knowledge proofs or tokens. They solve problems this system doesn't have.
@@ -95,7 +98,7 @@ adds cost and no trust.
 
 1. **Pilot terms.** One distiller, one distributor and about ten shops, with KRA's view on running beside the
    stamp. This decides more than any code.
-2. **Cap seals, and protecting the label file.** The largest remaining holes, now that activation is built.
+2. **Cap seals, and printing on the bottling line.** The largest remaining holes.
 3. **SMS or USSD checks, and Swahili.** Many buyers of the riskiest cheap spirits have no smartphone.
 4. **Real sign-in.** Access tokens are fine for a demo, not for licensed businesses.
 5. **Field app (Expo).** Scan to receive, working offline and syncing later. Reuse the app starter's
