@@ -1,0 +1,16 @@
+{
+  "name": "trace-contract",
+  "version": "0.1.0",
+  "description": "Hyperledger Fabric contract for farm produce and anti-counterfeit tracking",
+  "main": "index.js",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "fabric-chaincode-node start",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "fabric-contract-api": "2.5.8",
+    "fabric-shim": "2.5.8"
+  }
+}

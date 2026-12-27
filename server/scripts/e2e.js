@@ -1,0 +1,139 @@
+'use strict';
+
+// Drives the real API against the real Fabric network. Each run uses new batch ids, so it can be repeated.
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const ledger = require('../ledger');
+const labels = require('../labels');
+const { createApp } = require('../app');
+
+const run = Date.now().toString(36).toUpperCase();
+const token = (name) => ledger.users().find((u) => u.name === name).token;
+const [D, M, R, F, C, REG] = ['TWIGA-DISTILLERS', 'BARABARA-MOVERS', 'MAMA-ATIENO', 'WANJIKU-FARM', 'MLIMA-COOP', 'kra-officer'];
+let base;
+let failed = 0;
+
+async function http(url, { as, body, expect = 200 } = {}) {
+    const res = await fetch(`${base}/api${url}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { ...(as && { Authorization: `Bearer ${token(as)}` }), 'Content-Type': 'application/json' },
+        body: body && JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (expect !== null) assert.equal(res.status, expect, `${url}: ${JSON.stringify(data)}`);
+    return data;
+}
+async function check(name, work) {
+    const t = Date.now();
+    try {
+        await work();
+        console.log(`ok   ${name} (${Date.now() - t} ms)`);
+    } catch (error) {
+        failed += 1;
+        console.log(`FAIL ${name}\n${error.stack}`);
+    }
+}
+const move = async (lot, from, to, quantity) => {
+    const sent = await http(`/lots/${lot}/dispatch`, { as: from, body: { to, quantity } });
+    return http(`/lots/${sent.id}/receive`, { as: to, body: {} });
+};
+const claim = (id, l) => http(`/check/${id}/${l.serial}/claim`, { body: { code: l.code } });
+
+const bottles = (id, quantity, inputs) => ({
+    id, category: 'ALCOHOL', unit: 'BOTTLE', quantity, unitVolumeMl: 750, abv: 4000, product: 'Twiga Dry Gin', origin: 'Machakos plant', producedOn: '2026-12-20', inputs,
+});
+
+// The flows share no batches, so they run together: Fabric cuts a block every two seconds, and waiting in turn is slow.
+const flows = [
+    async function balanceAndRecall() {
+        const spirit = `SPIRIT-${run}`;
+        const gin = `GIN-${run}`;
+        await check('spirit is bottled within its alcohol balance', async () => {
+            await http('/batches', { as: D, expect: 201, body: { id: spirit, category: 'ALCOHOL', unit: 'MILLILITRE', quantity: 12500, abv: 9600, product: 'Neutral spirit', origin: 'Machakos plant', producedOn: '2026-12-01' } });
+            const inputs = [{ lotId: spirit, quantity: 12500 }];
+            assert.match((await http('/batches', { as: D, expect: 400, body: bottles(gin, 41, inputs) })).error, /more pure alcohol/);
+            await http('/batches', { as: D, expect: 201, body: bottles(gin, 40, inputs) });
+        });
+        await check('recalling the spirit warns buyers of the gin', async () => {
+            await http(`/batches/${spirit}/recall`, { as: REG, body: { reason: 'Demo: methanol found' } });
+            assert.match((await http(`/check/${gin}/2`)).verdict.title, /Recalled/);
+            assert.match((await http(`/lots/${gin}/dispatch`, { as: D, expect: 400, body: { to: R, quantity: 1 } })).error, /recall/);
+        });
+    },
+
+    async function custody() {
+        const id = `MOVE-${run}`;
+        await check('custody needs the receiver, and splits track bottle numbers', async () => {
+            await http('/batches', { as: D, expect: 201, body: bottles(id, 40) });
+            const sent = await http(`/lots/${id}/dispatch`, { as: D, body: { to: M, quantity: 30 } });
+            assert.match((await http(`/lots/${sent.id}/receive`, { as: R, expect: 400, body: {} })).error, /not on its way/);
+            await http(`/lots/${sent.id}/receive`, { as: M, body: {} });
+            await move(sent.id, M, R, 10);
+            assert.equal((await http(`/check/${id}/10`)).seller.name, 'Mama Atieno Wines & Spirits');
+            assert.equal((await http(`/check/${id}/11`)).verdict.level, 'warn');
+        });
+    },
+
+    async function claims() {
+        const id = `CLAIM-${run}`;
+        let made;
+        await check('labels are issued and stocked', async () => {
+            made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
+            await move(id, D, R, 10);
+        });
+        await Promise.all([
+            check('genuine once, then flagged', async () => {
+                assert.equal((await claim(id, made.labels[0])).verdict.level, 'ok');
+                assert.equal((await claim(id, made.labels[0])).verdict.title, 'This bottle was already opened');
+                assert.equal((await claim(id, { serial: 2, code: made.labels[2].code })).verdict.title, 'This code does not match');
+            }),
+            check('two buyers claiming one code at the same moment: exactly one is genuine', async () => {
+                const both = await Promise.all([claim(id, made.labels[4]), claim(id, made.labels[4])]);
+                assert.deepEqual(both.map((r) => r.verdict.level).sort(), ['danger', 'ok']);
+            }),
+        ]);
+        await check('the regulator sees both reused codes', async () => {
+            const { duplicates } = await http('/alerts', { as: REG });
+            assert.deepEqual(duplicates.filter((d) => d.batchId === id).map((d) => d.serial).sort(), [1, 5]);
+        });
+    },
+
+    async function produce() {
+        const cherry = `CHERRY-${run}`;
+        const beans = `BEANS-${run}`;
+        const make = (as, id, quantity, inputs, expect = 201) => http('/batches', { as, expect, body: { id, category: 'PRODUCE', unit: 'GRAM', quantity, product: 'Coffee', origin: 'Nyeri', producedOn: '2026-12-10', inputs } });
+        await check('farm produce keeps its origin and cannot grow', async () => {
+            await make(F, cherry, 100000);
+            await move(cherry, F, C, 100000);
+            assert.match((await make(C, beans, 100001, [{ lotId: cherry, quantity: 100000 }], 400)).error, /larger than/);
+            await make(C, beans, 18000, [{ lotId: cherry, quantity: 100000 }]);
+            assert.deepEqual((await http(`/trace/${beans}`, { as: C })).ancestors.map((a) => a.producer), [F]);
+        });
+    },
+
+    async function refusals() {
+        await check('the ledger refuses a farmer making alcohol or acting as regulator', async () => {
+            assert.match((await http('/batches', { as: F, expect: 400, body: { id: `BREW-${run}`, category: 'ALCOHOL', unit: 'MILLILITRE', quantity: 5 } })).error, /licensed manufacturer/);
+            assert.match((await http(`/participants/${D}/status`, { as: F, expect: 400, body: { status: 'SUSPENDED', reason: 'x' } })).error, /Only the regulator/);
+        });
+    },
+];
+
+async function main() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-e2e-'));
+    const db = labels.open(path.join(dir, 'e2e.db'));
+    const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000 }).listen(0, '127.0.0.1');
+    await new Promise((r) => { server.once('listening', r); });
+    base = `http://127.0.0.1:${server.address().port}`;
+    await Promise.all(flows.map((flow) => flow()));
+    fs.rmSync(dir, { recursive: true });
+    console.log(failed ? `${failed} failed` : 'all passed');
+    process.exit(failed ? 1 : 0);
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+});

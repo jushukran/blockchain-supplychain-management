@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trace console</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <form class="signin stack" id="signin" hidden>
+    <h1>Trace</h1>
+    <p class="muted">For licensed producers, traders and the regulator.</p>
+    <label>Access token <input type="password" name="token" autocomplete="off" required></label>
+    <button>Sign in</button>
+    <p class="error" id="signin-error" role="alert"></p>
+  </form>
+  <div id="app" hidden>
+    <header class="bar row between">
+      <div><strong id="who"></strong> <span class="small" id="role"></span></div>
+      <button class="quiet" id="signout">Sign out</button>
+    </header>
+    <nav id="tabs" aria-label="Sections"></nav>
+    <main class="console stack">
+      <p class="error" id="error" role="alert" hidden></p>
+      <div id="view" class="stack"></div>
+    </main>
+  </div>
+  <script src="/console.js"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check this product</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="verify stack">
+    <section class="verdict" id="verdict" role="status" aria-live="polite">
+      <h1 id="title">Checking…</h1>
+      <p id="detail"></p>
+    </section>
+    <form class="card stack" id="claim" hidden>
+      <label>Scratch code
+        <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20" required>
+      </label>
+      <p class="small muted">Only scratch after you have paid. The code works once.</p>
+      <button>Check code</button>
+      <p class="error" id="claim-error" role="alert" hidden></p>
+    </form>
+    <section class="card" id="facts" hidden><dl id="facts-list"></dl></section>
+    <form class="card stack" id="report">
+      <h2>Something wrong?</h2>
+      <label>Where did you find it? <input name="place" maxlength="200" required placeholder="Shop name and town"></label>
+      <label>What looked wrong? (optional) <input name="note" maxlength="500"></label>
+      <button class="quiet">Report to the regulator</button>
+      <p id="report-result" role="status"></p>
+    </form>
+  </main>
+  <script src="/verify.js"></script>
+</body>
+</html>

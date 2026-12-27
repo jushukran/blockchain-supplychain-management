@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+.env
+# Fabric binaries, samples, and all generated certificates and keys
+network/.fabric/
+network/wallet/
+# Off-chain store and label exports (scratch codes are secrets)
+server/data/
+*.labels.csv
+# Holds a machine-specific Node path
+.claude/launch.json
+NOTES.md
