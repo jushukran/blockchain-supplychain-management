@@ -1,0 +1,32 @@
+[
+  { "id": "COFFEE", "name": "Coffee", "units": ["GRAM", "PACK"], "makers": ["FARMER", "COOPERATIVE", "PROCESSOR", "MANUFACTURER"], "balance": "AMOUNT",
+    "fields": [
+      { "key": "variety", "label": "Variety", "labelSw": "Aina", "type": "TEXT", "required": true, "public": true },
+      { "key": "process", "label": "Process", "labelSw": "", "type": "CHOICE", "options": ["Washed", "Natural", "Honey", "Not processed yet"], "required": true, "public": true },
+      { "key": "altitude", "label": "Altitude (metres)", "labelSw": "", "type": "NUMBER", "required": false, "public": true },
+      { "key": "moisture", "label": "Moisture %", "labelSw": "", "type": "NUMBER", "required": false, "public": false }
+    ],
+    "steps": ["Harvesting", "Washing", "Fermenting", "Drying", "Hulling", "Grading", "Cupping", "Roasting", "Packing", "Storage"], "requiredSteps": [] },
+  { "id": "FOOD", "name": "Packaged food", "units": ["GRAM", "MILLILITRE", "ITEM", "PACK"], "makers": ["PROCESSOR", "MANUFACTURER", "IMPORTER"], "balance": "NONE",
+    "fields": [
+      { "key": "bestBefore", "label": "Best before", "labelSw": "", "type": "DATE", "required": true, "public": true },
+      { "key": "allergens", "label": "Allergens", "labelSw": "", "type": "TEXT", "required": true, "public": true },
+      { "key": "storage", "label": "Storage", "labelSw": "", "type": "CHOICE", "options": ["Room temperature", "Chilled", "Frozen"], "required": true, "public": true }
+    ],
+    "steps": ["Mixing", "Cooking", "Cooling", "Freezing", "Testing", "Packing", "Storage"], "requiredSteps": [] },
+  { "id": "MEDICINE", "name": "Medicine", "units": ["GRAM", "MILLILITRE", "ITEM", "PACK"], "makers": ["MANUFACTURER", "IMPORTER"], "balance": "NONE",
+    "fields": [
+      { "key": "activeIngredient", "label": "Active ingredient", "labelSw": "", "type": "TEXT", "required": true, "public": true },
+      { "key": "strength", "label": "Strength", "labelSw": "", "type": "TEXT", "required": true, "public": true },
+      { "key": "expires", "label": "Expires", "labelSw": "", "type": "DATE", "required": true, "public": true },
+      { "key": "registration", "label": "Registration number", "labelSw": "", "type": "TEXT", "required": true, "public": true },
+      { "key": "coldChain", "label": "Must stay cold", "labelSw": "", "type": "YES_NO", "required": true, "public": true }
+    ],
+    "steps": ["Mixing", "Tableting", "Filling", "Quality test", "Release", "Packing", "Storage"], "requiredSteps": ["Quality test", "Release"] },
+  { "id": "CLOTHING", "name": "Clothing", "units": ["ITEM", "GRAM", "PACK"], "makers": ["FARMER", "PROCESSOR", "MANUFACTURER", "IMPORTER"], "balance": "NONE",
+    "fields": [
+      { "key": "material", "label": "Material", "labelSw": "", "type": "TEXT", "required": true, "public": true },
+      { "key": "care", "label": "Care", "labelSw": "", "type": "TEXT", "required": false, "public": true }
+    ],
+    "steps": ["Ginning", "Spinning", "Weaving", "Dyeing", "Cutting", "Sewing", "Finishing", "Packing", "Storage"], "requiredSteps": [] }
+]

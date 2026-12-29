@@ -61,4 +61,11 @@ function date(value, label) {
     return value;
 }
 
-module.exports = { fail, parse, id, lotId, text, optionalText, count, oneOf, date };
+function time(value, label) {
+    if (typeof value !== 'string' || Number.isNaN(Date.parse(value)) || new Date(value).toISOString() !== value) {
+        fail(`${label} must be a time like 2026-12-31T08:00:00.000Z`);
+    }
+    return value;
+}
+
+module.exports = { fail, parse, id, lotId, text, optionalText, count, oneOf, date, time };

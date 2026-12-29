@@ -1,8 +1,8 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const [, , batch, serial] = location.pathname.split('/');
-const base = `/api/check/${batch}/${serial}`;
+// The batch and number, with the workspace before them on newer labels.
+const base = `/api/check/${location.pathname.split('/').slice(2).join('/')}`;
 
 // REVIEW: the Swahili was not written by a native speaker. Have one check it before real use.
 const TEXT = {
@@ -10,20 +10,20 @@ const TEXT = {
     pageTitle: 'Check this product', checking: 'Checking…', other: 'Kiswahili',
     code: 'Scratch code', codeHint: 'Only scratch after you have paid. The code works once.', checkCode: 'Check code',
     wrong: 'Something wrong?', where: 'Where did you find it?', whereHint: 'Shop name and town',
-    what: 'What looked wrong? (optional)', report: 'Report to the regulator', thanks: 'Thank you. The regulator can now see your report.',
-    product: 'Product', size: 'Size', alcohol: 'alcohol', madeBy: 'Made by', madeOn: 'Made on', batch: 'Batch', bottle: 'bottle',
+    what: 'What looked wrong? (optional)', report: 'Send a report', thanks: 'Thank you. The company behind this product can now see your report.',
+    product: 'Product', size: 'Size', alcohol: 'alcohol', madeBy: 'Made by', madeOn: 'Made on', batch: 'Batch', bottle: 'bottle', number: 'number', yes: 'Yes', no: 'No', items: 'items',
     seller: 'Should be sold at', handovers: 'Confirmed handovers',
-    unknownTitle: 'Not on the register', unknownDetail: 'No producer has registered this bottle. The label is fake or damaged.',
+    unknownTitle: 'Not on the register', unknownDetail: 'No producer has registered this product. The label is fake or damaged.',
     failed: 'Could not check', offline: 'Check your connection and try again.',
   },
   sw: {
     pageTitle: 'Hakiki bidhaa hii', checking: 'Inahakiki…', other: 'English',
     code: 'Msimbo wa kukwangua', codeHint: 'Kwangua baada ya kulipa tu. Msimbo hufanya kazi mara moja.', checkCode: 'Hakiki msimbo',
     wrong: 'Kuna tatizo?', where: 'Uliipata wapi?', whereHint: 'Jina la duka na mji',
-    what: 'Ni nini hakikuwa sawa? (si lazima)', report: 'Ripoti kwa mdhibiti', thanks: 'Asante. Mdhibiti sasa anaweza kuona ripoti yako.',
-    product: 'Bidhaa', size: 'Ujazo', alcohol: 'kileo', madeBy: 'Imetengenezwa na', madeOn: 'Tarehe ya kutengenezwa', batch: 'Kundi', bottle: 'chupa',
+    what: 'Ni nini hakikuwa sawa? (si lazima)', report: 'Tuma ripoti', thanks: 'Asante. Kampuni inayohusika na bidhaa hii sasa inaweza kuona ripoti yako.',
+    product: 'Bidhaa', size: 'Ujazo', alcohol: 'kileo', madeBy: 'Imetengenezwa na', madeOn: 'Tarehe ya kutengenezwa', batch: 'Kundi', bottle: 'chupa', number: 'namba', yes: 'Ndiyo', no: 'Hapana', items: 'vipande',
     seller: 'Inapaswa kuuzwa katika', handovers: 'Makabidhiano yaliyothibitishwa',
-    unknownTitle: 'Haipo kwenye rejista', unknownDetail: 'Hakuna mtengenezaji aliyesajili chupa hii. Lebo ni bandia au imeharibika.',
+    unknownTitle: 'Haipo kwenye rejista', unknownDetail: 'Hakuna mtengenezaji aliyesajili bidhaa hii. Lebo ni bandia au imeharibika.',
     failed: 'Imeshindwa kuhakiki', offline: 'Angalia mtandao wako kisha ujaribu tena.',
   },
 };
@@ -84,10 +84,13 @@ function render() {
 function renderFacts(result) {
   const facts = [
     [t('product'), result.product],
+    [t('size'), result.packSize && `${result.packSize} ${{ GRAM: 'g', MILLILITRE: 'ml', ITEM: t('items') }[result.packUnit]}`],
     [t('size'), result.unitVolumeMl && `${result.unitVolumeMl} ml${result.abv ? `, ${result.abv / 100}% ${t('alcohol')}` : ''}`],
     [t('madeBy'), `${result.producer.name}, ${result.producer.county}`],
     [t('madeOn'), day(result.producedOn)],
-    [t('batch'), `${result.batch} · ${t('bottle')} ${result.serial}`],
+    [t('batch'), `${result.batch} · ${t(result.unit === 'BOTTLE' ? 'bottle' : 'number')} ${result.serial}`],
+    ...result.details.map((d) => [(lang === 'sw' && d.labelSw) || d.label,
+      d.type === 'DATE' ? day(d.value) : d.type === 'YES_NO' ? t(d.value ? 'yes' : 'no') : String(d.value)]),
     [t('seller'), result.seller && `${result.seller.name}, ${result.seller.county}`],
     [t('handovers'), String(result.journey.filter((s) => s.action === 'RECEIVED').length)],
   ].filter(([, value]) => value);

@@ -4,26 +4,44 @@ const path = require('node:path');
 const esbuild = require('esbuild');
 const express = require('express');
 const ranges = require('../contract/lib/ranges');
+const { MAKERS, isNumbered } = require('../contract/lib/templates');
 const bottleNumber = require('./bottleNumber');
 const labelFile = require('./labelFile.mjs');
 const labels = require('./labels');
+const { buildJourney } = require('./journey');
+const { outline } = require('./outline');
+const { createAnchors } = require('./anchor');
+const { createPlaces } = require('./places');
+const { createAccounts } = require('./accounts');
 const { createChecks } = require('./check');
 const { limitByIp } = require('./limits');
 const { ERRORS, publicError } = require('./messages');
 const { phoneRoutes } = require('./phone');
+const { createSignIn } = require('./signin');
+const { createWorkspaces, workspaceRoutes } = require('./workspaces');
 
 const MAX_SCANS = 5000;
+const CHAIN_PAGE = 12;
+const TRADE_MSP = 'Org2MSP';
 const UNIT_PATH = /^[A-Z0-9][A-Z0-9-]{1,47}$/;
 
 function httpError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
-function createApp({ ledger, db, publicUrl, claimLimit = 10, gateway = null }) {
+function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = null, trustProxy = 0, anchors = createAnchors({ db, ledger }) }) {
     const app = express();
-    if (gateway?.trustProxy) app.set('trust proxy', gateway.trustProxy);
+    if (trustProxy) app.set('trust proxy', trustProxy);
+    const accounts = createAccounts(db);
+    const workspaces = createWorkspaces(db);
+    const inviteLink = (token) => `${publicUrl}/#invite=${token}`;
+    const signIn = createSignIn({ accounts, workspaces, ledger, publicUrl, inviteLink });
     const checks = createChecks({ ledger, db });
-    const { consumer } = checks;
+    const places = createPlaces(db);
+    const whereArg = (body) => {
+        const where = places.where(body);
+        return where ? JSON.stringify(where) : '';
+    };
     app.disable('x-powered-by');
     app.use((req, res, next) => {
         res.set({
@@ -43,17 +61,21 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10, gateway = null }) {
     // ---- Public ----
 
     const page = (file) => (req, res) => res.sendFile(path.join(__dirname, 'public', file));
-    app.get('/v/:batch/:serial', page('verify.html'));
+    // Labels printed before workspaces have no workspace in their address and belong to the original one.
+    app.get('/v{/:workspace}/:batch/:serial', page('verify.html'));
     app.get('/printer', page('printer.html'));
+    app.get('/proof', page('proof.html'));
+    app.get('/architecture', page('architecture.html'));
     const printerScript = esbuild.buildSync({
         entryPoints: [path.join(__dirname, 'client', 'printer.js')], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022',
     }).outputFiles[0].text;
     app.get('/printer.js', (req, res) => res.type('js').send(printerScript));
 
     const unitOf = (req) => {
+        const { workspace = '', batch } = req.params;
         const serial = Number(req.params.serial);
-        if (!UNIT_PATH.test(req.params.batch) || !Number.isInteger(serial) || serial < 1) throw publicError(404, 'unknown');
-        return { batch: req.params.batch, serial };
+        if (!workspaces.get(workspace) || !UNIT_PATH.test(batch) || !Number.isInteger(serial) || serial < 1) throw publicError(404, 'unknown');
+        return { workspace, batch, serial };
     };
 
     // Buyers see where a bottle has been, not licence numbers or the sizes of other people's orders.
@@ -71,143 +93,235 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10, gateway = null }) {
         producedOn: unit.batch.producedOn,
         abv: unit.batch.abv,
         unitVolumeMl: unit.batch.unitVolumeMl,
+        unit: unit.batch.unit,
+        packSize: unit.batch.packSize,
+        packUnit: unit.batch.packUnit,
+        // Only the details whose template marks them for buyers.
+        details: unit.template.fields.filter((f) => f.public && Object.hasOwn(unit.batch.details || {}, f.key))
+            .map((f) => ({ label: f.label, labelSw: f.labelSw, type: f.type, value: unit.batch.details[f.key] })),
         seller: unit.onSale ? { name: unit.holder.name, county: unit.holder.county } : null,
         journey: unit.lot.trail.filter((s) => ['PRODUCED', 'RECEIVED'].includes(s.action)).map((s) => ({ action: s.action, at: s.at })),
     });
 
-    app.get('/api/check/:batch/:serial', limitByIp(60, 60000), async (req, res) => {
+    app.get('/api/check{/:workspace}/:batch/:serial', limitByIp(60, 60000), async (req, res) => {
         res.json(publicView(await checks.scan(unitOf(req))));
     });
 
-    app.post('/api/check/:batch/:serial/claim', limitByIp(claimLimit, 60000), async (req, res) => {
+    app.post('/api/check{/:workspace}/:batch/:serial/claim', limitByIp(claimLimit, 60000), async (req, res) => {
         res.json(publicView(await checks.claim(unitOf(req), req.body.code)));
     });
 
-    app.post('/api/check/:batch/:serial/report', limitByIp(5, 60000), (req, res) => {
-        const { batch, serial } = unitOf(req);
+    app.post('/api/check{/:workspace}/:batch/:serial/report', limitByIp(5, 60000), (req, res) => {
+        const { workspace, batch, serial } = unitOf(req);
         const place = String(req.body.place || '').trim().slice(0, 200);
         if (!place) throw publicError(400, 'noPlace');
-        db.prepare('INSERT INTO reports (at, batch_id, serial, place, note) VALUES (?, ?, ?, ?, ?)')
-            .run(new Date().toISOString(), batch, serial, place, String(req.body.note || '').trim().slice(0, 500));
+        db.prepare('INSERT INTO reports (at, workspace, batch_id, serial, place, note) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(new Date().toISOString(), workspace, batch, serial, place, String(req.body.note || '').trim().slice(0, 500));
         res.status(201).json({ ok: true });
     });
 
     // Asked by fingerprint, so only someone holding the file learns what the batch is.
     app.get('/api/label-file/:hash', limitByIp(30, 60000), async (req, res) => {
-        const batch = (await ledger.query(consumer(), 'listBatches')).find((b) => b.labelFile === req.params.hash);
+        const workspace = labels.fileWorkspace(db, req.params.hash);
+        const batch = workspace !== null && await ledger.query(ledger.publicUser(workspace), 'batchByLabelFile', req.params.hash);
         if (!batch) throw httpError(404, 'Do not print this. It is not a label file recorded on the ledger');
         if (batch.status === 'RECALLED') throw httpError(409, `Do not print this. Batch ${batch.id} is recalled`);
-        const producer = (await ledger.query(consumer(), 'listParticipants')).find((p) => p.id === batch.producer);
-        res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: producer.name });
+        res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: batch.producer });
+    });
+
+    app.get('/api/fingerprints', limitByIp(60, 60000), (req, res) => res.json(anchors.published()));
+    app.get('/api/fingerprints/:day/:part', limitByIp(60, 60000), (req, res) => {
+        const { day, part } = req.params;
+        const found = ['statement', 'timestamp'].includes(part) && anchors.file(day);
+        if (!found) throw httpError(404, 'There is no fingerprint for that day');
+        // The official tool looks for the statement beside its .ots file, under the same name.
+        res.attachment(`trace-${day}.txt${part === 'timestamp' ? '.ots' : ''}`);
+        if (part === 'statement') res.type('txt').send(found.statement);
+        else res.type('application/octet-stream').send(Buffer.from(found.proof));
     });
 
     if (gateway) app.use('/gateway', phoneRoutes({ checks, ...gateway }));
 
-    // ---- Trade and regulator ----
+    // ---- Signed in ----
 
     const api = express.Router();
     app.use('/api', api);
     api.use((req, res, next) => {
-        const [, token] = /^Bearer (.+)$/.exec(req.get('Authorization') || '') || [];
-        const user = token && ledger.userByToken(token);
-        if (!user) throw httpError(401, 'Sign in with your access token');
-        req.user = user;
+        res.set('Cache-Control', 'no-store');
         next();
     });
-    const regulatorOnly = (req, res, next) => next(req.user.type === 'regulator' ? undefined : httpError(403, 'Only the regulator can see this'));
+    api.use('/auth', signIn.auth);
+    api.use(signIn.jsonOnly, signIn.required);
+    const accountOf = (req) => ({ username: req.account.username, name: req.account.name, admin: Boolean(req.account.admin) });
+    api.use('/workspaces', workspaceRoutes({ workspaces, accounts, enrol, inviteLink, anchors }));
+    // The platform administrator has no ledger identity, so nothing past here can work for them.
+    api.use((req, res, next) => {
+        if (req.user.type !== 'platform') return next();
+        if (req.method === 'GET' && req.path === '/me') return res.json({ type: 'platform', workspace: null, account: accountOf(req), participant: null, templates: [], participants: [] });
+        throw httpError(403, 'The platform administrator can\'t see inside a workspace');
+    });
+    api.use('/accounts', signIn.people);
+    const seesAll = (req) => ['regulator', 'overseer'].includes(req.user.type);
+    const oversight = (req, res, next) => next(seesAll(req) ? undefined : httpError(403, 'Only the workspace owner or an overseer can see this'));
 
     api.get('/me', async (req, res) => {
         const participants = await ledger.query(req.user, 'listParticipants');
         res.json({
             type: req.user.type,
+            workspace: { id: req.workspace.id, name: req.workspace.name },
+            account: accountOf(req),
             participant: participants.find((p) => p.id === req.user.participant) || null,
+            templates: await ledger.query(req.user, 'listTemplates'),
             participants: participants.map(({ id, name, kind, county, status }) => ({ id, name, kind, county, status })),
         });
     });
-    api.get('/lots', async (req, res) => {
-        const lots = req.user.type === 'participant' ? await ledger.query(req.user, 'listLots', req.user.participant) : [];
-        const activations = new Map((await ledger.query(req.user, 'listActivations')).map((a) => [a.batchId, a]));
-        const batches = new Map((await ledger.query(req.user, 'listBatches')).map((b) => [b.id, b]));
-        const recalled = (id, seen = new Set()) => {
-            if (seen.has(id)) return false;
-            seen.add(id);
-            const batch = batches.get(id);
-            return batch.status === 'RECALLED' || batch.inputs.some((i) => recalled(i.batchId, seen));
-        };
-        res.json(lots.map((lot) => {
-            const { product, unit, category } = batches.get(lot.batchId);
-            const activation = activations.get(lot.batchId) || { active: [], finishedAt: null };
-            const ready = unit === 'BOTTLE' ? ranges.ready(activation, lot) : lot.quantity;
-            return { ...lot, product, unit, category, ready, recalled: recalled(lot.batchId) };
-        }));
+    api.get('/lots', async (req, res) => res.json(req.user.type === 'participant' ? await ledger.query(req.user, 'myStock') : []));
+    api.get('/trace/:batch', async (req, res) => {
+        const found = await ledger.query(req.user, 'trace', req.params.batch);
+        const { visits, places: known } = await ledger.query(req.user, 'journey', req.params.batch);
+        res.json({ ...found, journey: { ...buildJourney(visits), places: known.map((p) => places.describe(p, req.user)) } });
     });
-    api.get('/trace/:batch', async (req, res) => res.json(await ledger.query(req.user, 'trace', req.params.batch)));
+    api.get('/outline', (req, res) => {
+        const box = Object.fromEntries(['west', 'south', 'east', 'north'].map((side) => [side, Number(req.query[side])]));
+        if (!Object.values(box).every(Number.isFinite)) throw httpError(400, 'Give the four sides of the map');
+        res.json(outline(box));
+    });
+
+    api.get('/places', async (req, res) => {
+        res.json((await ledger.query(req.user, 'listPlaces')).map((p) => places.describe(p, req.user)));
+    });
+    api.post('/places', async (req, res) => {
+        const { name, type, area, lat, lng } = req.body;
+        // Kept here first: a place on the ledger with no pin could never be shown.
+        const made = places.add(req.user.participant, { name, lat, lng });
+        res.status(201).json(places.describe(await ledger.submit(req.user, 'registerPlace', { ...made, type, area }), req.user));
+    });
+    api.post('/places/:id/close', async (req, res) => res.json(
+        places.describe(await ledger.submit(req.user, 'closePlace', req.params.id), req.user)));
+    api.post('/lots/:id/steps', async (req, res) => {
+        const { name, startedAt, endedAt, note } = req.body;
+        res.status(201).json(await ledger.submit(req.user, 'recordStep', req.params.id, { name, startedAt, endedAt, note, where: places.where(req.body) }));
+    });
 
     api.post('/batches', async (req, res) => {
-        const batch = { ...req.body };
+        const batch = { ...req.body, where: places.where(req.body) };
+        delete batch.place;
+        delete batch.position;
         delete batch.merkleRoot;
         delete batch.labelFile;
-        if (batch.unit !== 'BOTTLE') {
+        if (!isNumbered(batch.unit)) {
             res.status(201).json({ batch: await ledger.submit(req.user, 'createBatch', batch) });
             return;
         }
         const printer = (await ledger.query(req.user, 'listParticipants')).find((p) => p.id === batch.printer && p.publicKey);
         if (!printer) throw httpError(400, 'Choose a licensed label printer');
         const made = labels.create(batch.id, batch.quantity);
-        const numbers = labels.reserveNumbers(db, batch.id, made);
+        const numbers = labels.reserveNumbers(db, req.user.workspace, batch.id, made);
+        const home = `${publicUrl}/v${req.user.workspace && `/${req.user.workspace}`}`;
         const sealed = await labelFile.seal(made.codes.map((code, i) => ({
-            serial: i + 1, number: bottleNumber.format(numbers[i]), url: `${publicUrl}/v/${batch.id}/${i + 1}`, code: labels.formatCode(code),
+            serial: i + 1, number: bottleNumber.format(numbers[i]), url: `${home}/${batch.id}/${i + 1}`, code: labels.formatCode(code),
         })), printer.publicKey);
         // Hashes are stored before the ledger write: a batch on the ledger without them could never be checked.
         labels.save(db, made);
-        const hash = labels.saveFile(db, sealed);
+        const hash = labels.saveFile(db, req.user.workspace, sealed);
         res.status(201).json({ batch: await ledger.submit(req.user, 'createBatch', { ...batch, merkleRoot: made.root, labelFile: hash }) });
     });
     api.get('/batches/:id/labels', async (req, res) => {
-        const batch = (await ledger.query(req.user, 'listBatches')).find((b) => b.id === req.params.id);
-        if (!batch || req.user.type !== 'participant' || batch.producer !== req.user.participant) throw httpError(404, 'You have no batch with this id');
+        const batch = req.user.type === 'participant' && (await ledger.query(req.user, 'myBatches')).find((b) => b.id === req.params.id);
+        if (!batch) throw httpError(404, 'You have no batch with this id');
         const sealed = labels.file(db, batch.labelFile);
         if (!sealed) throw httpError(404, 'There is no label file for this batch');
         res.attachment(`${batch.id}.labels.age`).type('application/octet-stream').send(sealed);
     });
     api.get('/bottling', async (req, res) => {
-        const activations = new Map((await ledger.query(req.user, 'listActivations')).map((a) => [a.batchId, a]));
-        const mine = (await ledger.query(req.user, 'listBatches'))
-            .filter((b) => b.producer === req.user.participant && b.unit === 'BOTTLE' && b.status === 'ACTIVE');
-        res.json(mine.map((b) => {
-            const { active, finishedAt } = activations.get(b.id) || { active: [], finishedAt: null };
-            return { id: b.id, product: b.product, quantity: b.quantity, activated: ranges.countWithin(active, 1, b.quantity), finishedAt };
-        }).filter((b) => !b.finishedAt));
+        const mine = (await ledger.query(req.user, 'myBatches')).filter((b) => b.activation && b.status === 'ACTIVE' && !b.activation.finishedAt);
+        res.json(mine.map((b) => (
+            { id: b.id, product: b.product, unit: b.unit, quantity: b.quantity, activated: ranges.countWithin(b.activation.active, 1, b.quantity) })));
     });
     api.post('/batches/:id/activate', async (req, res) => {
         const { serials } = req.body;
         if (!Array.isArray(serials) || !serials.length || serials.length > MAX_SCANS || !serials.every(Number.isSafeInteger)) {
-            throw httpError(400, `Send 1 to ${MAX_SCANS} bottle numbers`);
+            throw httpError(400, `Send 1 to ${MAX_SCANS} label numbers`);
         }
-        res.json(await ledger.submit(req.user, 'activateUnits', req.params.id, ranges.fromNumbers(serials)));
+        res.json(await ledger.submit(req.user, 'activateUnits', req.params.id, ranges.fromNumbers(serials), whereArg(req.body)));
     });
     api.post('/batches/:id/finish', async (req, res) => res.json(await ledger.submit(req.user, 'finishBottling', req.params.id)));
     api.post('/lots/:id/dispatch', async (req, res) => res.json(
-        await ledger.submit(req.user, 'dispatchLot', req.params.id, req.body.to, req.body.quantity)));
-    for (const [action, fn] of [['receive', 'receiveLot'], ['reject', 'rejectLot'], ['cancel', 'cancelDispatch']]) {
+        await ledger.submit(req.user, 'dispatchLot', req.params.id, req.body.to, req.body.quantity, whereArg(req.body))));
+    api.post('/lots/:id/receive', async (req, res) => res.json(
+        await ledger.submit(req.user, 'receiveLot', req.params.id, req.body.note || '', whereArg(req.body))));
+    for (const [action, fn] of [['reject', 'rejectLot'], ['cancel', 'cancelDispatch']]) {
         api.post(`/lots/:id/${action}`, async (req, res) => res.json(
             await ledger.submit(req.user, fn, req.params.id, req.body.note || '')));
     }
     api.post('/batches/:id/recall', async (req, res) => res.json(
         await ledger.submit(req.user, 'recallBatch', req.params.id, req.body.reason || '')));
 
-    api.post('/participants', async (req, res) => res.status(201).json(
-        await ledger.submit(req.user, 'registerParticipant', req.body)));
+    // The contract decides who may do this.
+    api.post('/templates', async (req, res) => res.status(201).json(await ledger.submit(req.user, 'saveTemplate', req.body)));
+    api.post('/templates/:id/status', async (req, res) => res.json(
+        await ledger.submit(req.user, 'setTemplateStatus', req.params.id, req.body.status)));
+
+    api.post('/participants', async (req, res) => {
+        if (req.user.type !== 'regulator') throw httpError(403, 'Only the workspace owner can add a business');
+        const { adminName, adminUsername, ...details } = req.body;
+        const { workspace } = req.user;
+        if (!UNIT_PATH.test(details.id)) throw httpError(400, 'A business id has 2 to 48 capital letters, digits or dashes');
+        // A label printer works from its key file and never signs in.
+        const signsIn = details.kind !== 'PRINTER';
+        const person = signsIn && (adminName || adminUsername) ? accounts.check({ name: adminName, username: adminUsername }) : null;
+        // First, so a failure can be tried again: a certificate can do nothing until its business is registered.
+        if (signsIn) await enrol('participant', details.id, workspace);
+        if (MAKERS.includes(details.kind)) await enrol('line', details.id, workspace);
+        const made = await ledger.submit(req.user, 'registerParticipant', { ...details, mspId: TRADE_MSP });
+        const account = person && accounts.add({ ...person, identity: workspace ? `${workspace}/${made.id}` : made.id, admin: true }, req.account.id);
+        res.status(201).json({ ...made, link: account ? inviteLink(accounts.invite(account, req.account.id)) : null });
+    });
     api.post('/participants/:id/status', async (req, res) => res.json(
         await ledger.submit(req.user, 'setParticipantStatus', req.params.id, req.body.status, req.body.reason || '')));
 
-    api.get('/alerts', regulatorOnly, async (req, res) => {
+    api.get('/chain', async (req, res) => {
+        const tip = await ledger.chainInfo(req.user);
+        const end = Math.min(tip.height, Number(req.query.before) || tip.height);
+        if (!Number.isInteger(end) || end < 1) throw httpError(400, 'Choose a block number');
+        const first = Math.max(0, end - CHAIN_PAGE);
+        // One extra block on each side, so the links at both edges are checked too.
+        const from = Math.max(0, first - 1);
+        const read = await Promise.all(Array.from({ length: Math.min(tip.height, end + 1) - from }, (_, i) => ledger.block(req.user, from + i)));
+        const at = (n) => read[n - from];
+        const sealed = (b) => b.contentsMatch && (b.number === 0 || b.previousHash === at(b.number - 1).hash)
+            && b.hash === (b.number === tip.height - 1 ? tip.hash : at(b.number + 1).previousHash);
+        const shown = read.filter((b) => b.number >= first && b.number < end);
+        res.json({
+            height: tip.height,
+            // Record ids would show rivals how often a business produces, so only those who see everything get them,
+            // and of another workspace's entries nobody learns more than that they exist.
+            blocks: shown.map(({ contentsMatch, ...b }) => ({
+                ...b, sealed: sealed({ ...b, contentsMatch }),
+                transactions: b.transactions.map(({ subject, workspace, code, digest, ...tx }) => {
+                    if (workspace !== undefined && workspace !== req.user.workspace) return { elsewhere: true, valid: tx.valid };
+                    return seesAll(req) ? { ...tx, subject } : tx;
+                }),
+            })),
+        });
+    });
+
+    api.get('/batches/:id/proof', oversight, async (req, res) => {
+        const batch = req.params.id.toUpperCase();
+        const proof = await anchors.proof(req.user, batch);
+        if (!proof.entries.length) {
+            throw httpError(404, proof.waiting ? 'This batch is newer than the last daily fingerprint. Try again tomorrow' : 'There is no such batch');
+        }
+        res.attachment(`trace-proof-${batch}.json`).json(proof);
+    });
+
+    api.get('/alerts', oversight, async (req, res) => {
         res.json({
             duplicates: await ledger.query(req.user, 'listDuplicateClaims'),
             suspicious: db.prepare(`SELECT batch_id AS batchId, serial, kind, outcome, COUNT(*) AS times, MAX(at) AS lastAt
-                FROM scans WHERE outcome IN ('unknown', 'mismatch', 'inactive', 'warn', 'danger') GROUP BY batch_id, serial, kind, outcome
-                ORDER BY lastAt DESC LIMIT 100`).all(),
-            reports: db.prepare('SELECT at, batch_id AS batchId, serial, place, note FROM reports ORDER BY id DESC LIMIT 100').all(),
+                FROM scans WHERE workspace = ? AND outcome IN ('unknown', 'mismatch', 'inactive', 'warn', 'danger') GROUP BY batch_id, serial, kind, outcome
+                ORDER BY lastAt DESC LIMIT 100`).all(req.user.workspace),
+            reports: db.prepare('SELECT at, batch_id AS batchId, serial, place, note FROM reports WHERE workspace = ? ORDER BY id DESC LIMIT 100').all(req.user.workspace),
         });
     });
     api.use((req, res, next) => next(httpError(404, 'Not found')));

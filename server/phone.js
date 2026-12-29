@@ -190,7 +190,6 @@ function gatewayFromEnv(env) {
     return {
         secret: env.GATEWAY_SECRET,
         allowIps: (env.GATEWAY_IPS || '').split(',').map((ip) => ip.trim()).filter(Boolean),
-        trustProxy: Number(env.TRUST_PROXY_HOPS || 0),
         sendSms: createSmsSender({
             url: env.AT_SMS_URL || (env.AT_USERNAME === 'sandbox' ? SANDBOX_SMS_URL : SMS_URL),
             username: env.AT_USERNAME,

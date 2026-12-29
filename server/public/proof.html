@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trace daily fingerprints</title>
+  <link rel="icon" href="/art/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar row between"><a class="brand" href="/"><img class="mark" src="/art/mark.svg" alt=""><strong>Trace</strong></a> <a href="/architecture">How it works</a></header>
+  <main class="console stack">
+    <section class="chain-head stack">
+      <h1>One fingerprint a day, kept where we can't change it</h1>
+      <p>Each day Trace takes a fingerprint of its whole ledger and has it recorded in Bitcoin. If anyone changed an old record afterwards, even us, the fingerprints would stop matching.</p>
+      <p class="chain-state" id="state" role="status">Loading</p>
+    </section>
+    <section class="stack">
+      <h2>Check it yourself</h2>
+      <ol>
+        <li><p>Get the proof of a batch from its workspace owner or overseer. They download it from the batch's page.</p></li>
+        <li><p>Get <code>check-proof.js</code> from <a href="https://github.com/jushukran/blockchain-supplychain-management">Trace's public code</a> and run <code>node check-proof.js</code> with the proof file. It asks Bitcoin, not us.</p></li>
+        <li><p>Compare the fingerprints it prints with the ones below, and with any proof you saved before.</p></li>
+      </ol>
+      <p class="muted">Keep the proofs you download. An old copy in your hands is what stops us from quietly replacing this list. A fingerprint shows that a record hasn't changed since that day. It can't show that the record was true when it was typed in.</p>
+    </section>
+    <section class="stack">
+      <h2>Every fingerprint so far</h2>
+      <div class="stack" id="days"></div>
+    </section>
+  </main>
+  <script src="/proof.js"></script>
+</body>
+</html>

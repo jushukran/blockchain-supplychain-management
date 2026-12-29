@@ -8,6 +8,7 @@ const TraceContract = require('../../contract/lib/traceContract');
 const FakeLedger = require('../../contract/test/fakeLedger');
 const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
+const { createAccounts } = require('../accounts');
 const { createApp } = require('../app');
 
 const { generateX25519Identity, identityToRecipient } = require('age-encryption');
@@ -16,13 +17,18 @@ const PUBLIC_URL = 'http://trace.test';
 
 async function start(t, options = {}) {
     const fake = new FakeLedger(new TraceContract());
-    const user = (name, type = 'participant') => ({ name, participant: name, type, token: `token-${name}` });
-    const users = [user('OFFICER', 'regulator'), user('DISTILLER'), user('DUKA'), { name: 'public', type: 'public', token: 'token-public' }];
-    users.push({ name: 'LINE', participant: 'DISTILLER', type: 'line', token: 'token-LINE' });
-    const who = (u) => (u.type === 'line'
-        ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.participant, 'trace.role': 'line' } } : u.type === 'participant'
-        ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.name } }
-        : { msp: 'Org1MSP', attrs: { 'trace.role': u.type } });
+    const user = (name, type = 'participant', workspace = '') => ({ name, participant: type === 'participant' ? name : '', type, workspace, key: workspace ? `${workspace}/${name}` : name });
+    const users = [user('OFFICER', 'regulator'), user('DISTILLER'), user('DUKA'), user('public', 'public'), user('overseer', 'overseer')];
+    users.push({ ...user('LINE', 'line'), participant: 'DISTILLER' });
+    const who = (u) => ({
+        msp: u.participant ? 'Org2MSP' : 'Org1MSP',
+        attrs: { ...(u.participant && { 'trace.participant': u.participant }), ...(u.type !== 'participant' && { 'trace.role': u.type }), ...(u.workspace && { 'trace.workspace': u.workspace }) },
+    });
+    // Stands in for the certificate authority, with the names enrol.sh gives.
+    const enrol = async (type, name, workspace) => {
+        const made = { ...user(type === 'line' ? `line-${name}` : name, type, workspace), participant: ['line', 'participant'].includes(type) ? name : '' };
+        if (!users.some((u) => u.key === made.key)) users.push(made);
+    };
     const call = async (u, fn, ...args) => {
         try {
             return await fake.call(who(u), fn, ...args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : a)));
@@ -32,12 +38,13 @@ async function start(t, options = {}) {
     };
     const ledger = {
         query: call, submit: call,
-        publicUser: () => users[3],
-        userByToken: (token) => users.find((u) => u.type !== 'public' && u.token === token),
+        publicUser: (workspace = '') => users.find((u) => u.type === 'public' && u.workspace === workspace) || null,
+        identities: (workspace = '') => users.filter((u) => u.type !== 'public' && u.workspace === workspace),
+        identity: (key) => users.find((u) => u.type !== 'public' && u.key === key) || null,
     };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-'));
     const db = labels.open(path.join(dir, 'test.db'));
-    const server = createApp({ ledger, db, publicUrl: PUBLIC_URL, claimLimit: 100, ...options }).listen(0, '127.0.0.1');
+    const server = createApp({ ledger, enrol, db, publicUrl: PUBLIC_URL, claimLimit: 100, ...options }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     t.after(() => {
         server.close();
@@ -46,10 +53,14 @@ async function start(t, options = {}) {
     });
     const identity = await generateX25519Identity();
     const publicKey = await identityToRecipient(identity);
+    const accounts = createAccounts(db);
+    // Signed in as each identity's administrator, without the cost of a password.
+    const cookies = Object.fromEntries(users.filter((u) => u.type !== 'public').map(({ name }) => [
+        name, `${options.publicUrl?.startsWith('https:') ? '__Host-trace' : 'trace'}=${accounts.openSession(accounts.add({ username: `${name}-boss`, name, identity: name, admin: !['LINE', 'overseer'].includes(name) }))}`]));
     const http = async (url, { as, body, expect = 200 } = {}) => {
         const res = await fetch(`http://127.0.0.1:${server.address().port}/api${url}`, {
             method: body ? 'POST' : 'GET',
-            headers: { ...(as && { Authorization: `Bearer token-${as}` }), ...(body && { 'Content-Type': 'application/json' }) },
+            headers: { ...(as && { Cookie: cookies[as] || 'trace=wrong' }), ...(body && { 'Content-Type': 'application/json' }) },
             body: body && JSON.stringify(body),
         });
         const data = res.headers.get('content-type').includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer());
@@ -60,7 +71,7 @@ async function start(t, options = {}) {
         await http('/participants', { as: 'OFFICER', expect: 201, body: { id, kind, name: `${id} Ltd`, county: 'Nakuru', mspId: 'Org2MSP', licence: 'SECRET-LICENCE', licenceExpires: '2030-01-01', publicKey: kind === 'PRINTER' ? publicKey : undefined } });
     }
     const print = async (id = 'GIN1') => ({ labels: (await labelFile.openLabels(await http(`/batches/${id}/labels`, { as: 'DISTILLER' }), identity)).rows });
-    return { http, db, print, base: `http://127.0.0.1:${server.address().port}` };
+    return { http, db, print, accounts, cookies, ledger, fake, users, enrol, base: `http://127.0.0.1:${server.address().port}` };
 }
 
 const gin = (id = 'GIN1') => ({

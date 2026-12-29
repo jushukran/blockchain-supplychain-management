@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How Trace works</title>
+  <link rel="icon" href="/art/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar row between"><a class="brand" href="/"><img class="mark" src="/art/mark.svg" alt=""><strong>Trace</strong></a> <a href="/">Sign in</a></header>
+  <main class="wide stack">
+    <section class="stack">
+      <h1>How Trace works</h1>
+      <p class="muted">Every batch, processing step, handover and used code is written to a ledger kept by two nodes. Neither can change it alone. Each customer has its own workspace, and the contract keeps workspaces apart.</p>
+      <ol class="journey">
+        <li><img class="icon" src="/art/still.svg" alt=""><div><h3>The maker records a batch</h3><p class="muted">What it is, how much, and what went into it. A template sets the rules for each kind of product.</p></div></li>
+        <li><img class="icon" src="/art/printer.svg" alt=""><div><h3>A licensed printer makes the labels</h3><p class="muted">The label file is locked to that printer. The maker's office never sees the scratch codes.</p></div></li>
+        <li><img class="icon" src="/art/bottle.svg" alt=""><div><h3>The packing line scans each bottle or pack</h3><p class="muted">Until then its label is dead, so stolen labels are worthless.</p></div></li>
+        <li><img class="icon" src="/art/truck.svg" alt=""><div><h3>Each handover is confirmed</h3><p class="muted">Stock changes hands only when the receiver says it arrived.</p></div></li>
+        <li><img class="icon" src="/art/phone.svg" alt=""><div><h3>The buyer checks it</h3><p class="muted">Scan the QR code, then scratch and enter the code. It says "Genuine" once.</p></div></li>
+        <li><img class="icon" src="/art/regulator.svg" alt=""><div><h3>The workspace owner watches</h3><p class="muted">It sees reused codes and reports, and can recall a batch and everything made from it. It can let an overseer, such as a regulator, look too.</p></div></li>
+      </ol>
+    </section>
+    <section class="stack">
+      <h2>System architecture</h2>
+      <figure class="diagram"><img src="/art/architecture.svg" alt="People reach the Trace server over the web, SMS or USSD. The server keeps private data in its own database and sends signed requests to two Hyperledger Fabric nodes, one for the trade and one for oversight. Both must agree. An ordering service seals approved entries into blocks and sends the same block to both."></figure>
+      <h3>What happens when something is recorded</h3>
+      <ol>
+        <li><p>The server signs the request with the business's own certificate and sends it to a node.</p></li>
+        <li><p>Both nodes run the same contract. Each refuses anything that breaks a rule, and the entry needs both signatures.</p></li>
+        <li><p>The ordering service puts approved entries in order and seals them into a block about every two seconds.</p></li>
+        <li><p>Both nodes add the same block. It carries the fingerprint of the block before, so changing an old entry breaks every link after it.</p></li>
+        <li><p>Once a day, a fingerprint of the whole ledger is recorded in Bitcoin. Whoever runs Trace can't change that copy. <a href="/proof">See the fingerprints</a>.</p></li>
+      </ol>
+    </section>
+    <section class="stack">
+      <h2>Who sees what</h2>
+      <ul>
+        <li><p><strong>A business</strong> sees the batches it made or held, and what went into them. It can't look up anyone else's.</p></li>
+        <li><p><strong>The workspace owner</strong> sees everything in its own workspace. An <strong>overseer</strong> it invites sees the same and can change nothing.</p></li>
+        <li><p><strong>Other workspaces</strong> see nothing, even when they use the same batch ids. The workspace is written in each certificate, and the contract reads it from there.</p></li>
+        <li><p><strong>Whoever runs Trace</strong> opens and suspends workspaces, and has no screen that looks inside one. It does run the nodes and the database, where the records themselves are readable.</p></li>
+      </ul>
+    </section>
+    <section class="stack">
+      <h2>What is still a prototype</h2>
+      <p>Everything in the diagram runs on one computer today. The server holds every business's signing key, and there is one ordering service, so it is a single point of failure. One operator runs both nodes, so it could read any record. The daily fingerprint means it can't change one afterwards without being caught by anyone holding an earlier proof. In real use each organisation would run its own node and hold its own keys.</p>
+    </section>
+  </main>
+</body>
+</html>

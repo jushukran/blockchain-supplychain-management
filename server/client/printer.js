@@ -57,11 +57,11 @@ handle($('open-file'), $('open-status'), async (fields) => {
   opened = { ...labels, id: batch.id };
   $('batch').textContent = `${batch.quantity.toLocaleString('en-KE')} labels for ${batch.product}, batch ${batch.id}, made by ${batch.producer}`;
   $('sample').replaceChildren(...await Promise.all(labels.rows.slice(0, 4).map(async (row) => {
-    const img = Object.assign(new Image(), { alt: `QR for bottle ${row.serial}` });
+    const img = Object.assign(new Image(), { alt: `QR for number ${row.serial}` });
     img.src = `data:image/svg+xml,${encodeURIComponent(await QRCode.toString(row.url, { type: 'svg', margin: 1 }))}`;
     const caption = document.createElement('figcaption');
     const code = Object.assign(document.createElement('code'), { textContent: row.code });
-    caption.append(`Bottle ${row.serial}`, document.createElement('br'));
+    caption.append(`Label ${row.serial}`, document.createElement('br'));
     if (row.number) caption.append(`No. ${row.number}`, document.createElement('br'));
     caption.append(code);
     const figure = document.createElement('figure');

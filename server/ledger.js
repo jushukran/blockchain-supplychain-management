@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const { CommitError, EndorseError, connect, hash, signers } = require('@hyperledger/fabric-gateway');
+const blocks = require('./blocks');
 
 const NETWORK = path.join(__dirname, '..', 'network');
 const ORGS = path.join(NETWORK, '.fabric/fabric-samples/test-network/organizations/peerOrganizations');
@@ -12,7 +13,7 @@ const WALLET = path.join(NETWORK, 'wallet');
 const PEERS = { org1: 'localhost:7051', org2: 'localhost:9051' };
 
 const clients = {};
-const contracts = new Map();
+const networks = new Map();
 
 function clientFor(org) {
     if (!clients[org]) {
@@ -23,9 +24,9 @@ function clientFor(org) {
     return clients[org];
 }
 
-function contractFor(user) {
-    if (!contracts.has(user.name)) {
-        const dir = path.join(WALLET, user.name);
+function networkFor(user) {
+    if (!networks.has(user.key)) {
+        const dir = path.join(folder(user.workspace), user.name);
         const gateway = connect({
             client: clientFor(user.org),
             identity: { mspId: user.mspId, credentials: fs.readFileSync(path.join(dir, 'cert.pem')) },
@@ -36,9 +37,9 @@ function contractFor(user) {
             submitOptions: () => ({ deadline: Date.now() + 5000 }),
             commitStatusOptions: () => ({ deadline: Date.now() + 30000 }),
         });
-        contracts.set(user.name, gateway.getNetwork('trace').getContract('trace'));
+        networks.set(user.key, gateway.getNetwork('trace'));
     }
-    return contracts.get(user.name);
+    return networks.get(user.key);
 }
 
 const decode = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
@@ -53,7 +54,7 @@ function contractMessage(error) {
 }
 
 async function run(user, submit, fn, args) {
-    const contract = contractFor(user);
+    const contract = networkFor(user).getContract('trace');
     const strings = args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a)));
     for (let attempt = 1; ; attempt += 1) {
         try {
@@ -73,27 +74,45 @@ async function run(user, submit, fn, args) {
     }
 }
 
-// Re-read on every call so a newly enrolled user works without a restart.
-function users() {
-    if (!fs.existsSync(WALLET)) return [];
-    return fs.readdirSync(WALLET)
-        .map((name) => path.join(WALLET, name, 'identity.json'))
-        .filter((file) => fs.existsSync(file))
-        .map((file) => JSON.parse(fs.readFileSync(file, 'utf8')))
-        // Identities enrolled before bottling-line logins existed have no participant field.
-        .map((u) => ({ ...u, participant: u.participant ?? (u.type === 'participant' ? u.name : '') }));
+// Fabric's own query contract serves the raw blocks. They never change, so each is read and checked once,
+// except by the daily fingerprint, whose job is to notice if one did.
+const system = (user, fn, ...args) => networkFor(user).getContract('qscc').evaluateTransaction(fn, 'trace', ...args.map(String));
+const readBlocks = new Map();
+async function block(user, number, fresh = false) {
+    if (fresh || !readBlocks.has(number)) {
+        if (readBlocks.size > 1000) readBlocks.clear();
+        readBlocks.set(number, blocks.readBlock(await system(user, 'GetBlockByNumber', number)));
+    }
+    return readBlocks.get(number);
+}
+const envelopes = async (user, number) => blocks.envelopes(await system(user, 'GetBlockByNumber', number));
+const chainInfo = async (user) => blocks.readInfo(await system(user, 'GetChainInfo'));
+
+// An identity's key is WORKSPACE/name, or just its name in the original workspace. Read from disk each time, so a newly
+// enrolled one works without a restart.
+const KEY = /^(?:([A-Z0-9][A-Z0-9-]*)\/)?([A-Za-z0-9-]+)$/;
+const folder = (workspace) => (workspace ? path.join(WALLET, 'workspaces', workspace) : WALLET);
+function read(key) {
+    const [, workspace = '', name] = KEY.exec(key) || [];
+    const file = name && path.join(folder(workspace), name, 'identity.json');
+    if (!file || !fs.existsSync(file)) return null;
+    const u = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Identities enrolled before packing-line logins existed have no participant field.
+    return { ...u, key, workspace, participant: u.participant ?? (u.type === 'participant' ? u.name : '') };
 }
 
-function userByToken(token) {
-    const given = crypto.createHash('sha256').update(token).digest();
-    return users().find((u) => u.type !== 'public'
-        && crypto.timingSafeEqual(given, crypto.createHash('sha256').update(u.token).digest()));
+const publicUser = (workspace = '') => read(workspace ? `${workspace}/public` : 'public');
+function identity(key) {
+    const found = read(String(key));
+    return found && found.type !== 'public' ? found : null;
 }
-
-const publicUser = () => users().find((u) => u.type === 'public');
+function identities(workspace = '') {
+    if (!fs.existsSync(folder(workspace))) return [];
+    return fs.readdirSync(folder(workspace)).map((name) => identity(workspace ? `${workspace}/${name}` : name)).filter(Boolean);
+}
 
 module.exports = {
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
-    users, userByToken, publicUser,
+    block, chainInfo, envelopes, identities, identity, publicUser,
 };

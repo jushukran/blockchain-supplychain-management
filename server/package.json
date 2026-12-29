@@ -12,9 +12,14 @@
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",
     "@hyperledger/fabric-gateway": "1.13.0",
+    "@hyperledger/fabric-protos": "^0.3.8",
     "age-encryption": "^0.4.0",
     "esbuild": "^0.28.2",
     "express": "^5.1.0",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
   }
 }
