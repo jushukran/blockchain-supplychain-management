@@ -31,6 +31,7 @@ tar -C "$ROOT/network" -xpf "$newest/wallet.tar"
 mkdir -p "$ROOT/server/data"
 cp "$newest/trace.db" "$ROOT/server/data/trace.db"
 grant
+protect
 "$ROOT/network/net.sh" up
 systemctl start trace
 wait_for_trace || { journalctl -u trace -n 30 --no-pager; die "Trace did not start"; }

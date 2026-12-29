@@ -132,9 +132,9 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
     // For the server's own watchdog. Says only whether things work.
     app.get('/api/health', limitByIp(60, 60000), async (req, res) => {
         try {
-            await ledger.chainInfo(ledger.publicUser());
+            await ledger.ready();
         } catch (error) {
-            console.error('Health check: the ledger did not answer:', error);
+            console.error('Health check: the ledger is not ready:', error);
             return res.status(503).json({ ledger: false });
         }
         return res.json({ ledger: true, fingerprint: !anchors.problem() });

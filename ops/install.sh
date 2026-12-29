@@ -67,6 +67,7 @@ git -C "$ROOT" checkout -q --detach "$commit"
 (cd "$ROOT/contract" && npm ci --omit=dev --no-audit --no-fund)
 (cd "$ROOT/server" && npm ci --omit=dev --no-audit --no-fund)
 "$ROOT/network/setup.sh"
+protect
 
 echo "== Settings"
 install -d -m 755 /etc/trace
@@ -88,6 +89,7 @@ echo "== The ledger"
 # Fabric's script waits for ever when a container can't start.
 timeout 900 "$ROOT/network/net.sh" up || die "the ledger did not start within 15 minutes; see the messages above, and: docker ps -a"
 grant
+protect
 # The original workspace's buyer identity also reads the ledger for the daily fingerprint.
 as_trace "$ROOT/network/enrol.sh" public
 systemctl restart trace

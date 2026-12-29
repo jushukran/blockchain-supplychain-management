@@ -42,8 +42,8 @@ test('an upload that did not work is an error, never silence', async (t) => {
 test('the health check says whether the ledger answers, and nothing else', async (t) => {
     t.mock.method(console, 'error', () => {});
     const s = await start(t);
-    s.ledger.chainInfo = async () => ({ height: 3, hash: 'x' });
+    s.ledger.ready = async () => {};
     assert.deepEqual(await s.http('/health'), { ledger: true, fingerprint: false });
-    s.ledger.chainInfo = async () => { throw new Error('14 UNAVAILABLE: 127.0.0.1:7051'); };
+    s.ledger.ready = async () => { throw new Error('14 UNAVAILABLE: 127.0.0.1:7051'); };
     assert.deepEqual(await s.http('/health', { expect: 503 }), { ledger: false });
 });

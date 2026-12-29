@@ -9,7 +9,7 @@ source "$BACKUP_ENV"
 set +a
 problems=()
 
-answer=$(health 2>&1) || problems+=("Trace or its ledger is not answering")
+answer=$(health 2>&1) || problems+=("Trace is down, or its two nodes cannot approve records")
 "$ROOT/network/net.sh" writable >/dev/null 2>&1 || problems+=("The ledger takes no new records")
 [[ $answer != *'"fingerprint":false'* ]] || problems+=("The daily fingerprint needs attention. Sign in as the platform administrator to see why")
 systemctl is-active -q caddy || problems+=("The web front door (Caddy) is down")

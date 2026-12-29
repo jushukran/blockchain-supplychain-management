@@ -21,6 +21,7 @@ bash "$ROOT/ops/backup.sh" hourly || die "the backup before deploying failed, so
 use() {
   git checkout -q --detach "$1" \
     && (cd server && npm ci --omit=dev --no-audit --no-fund) \
+    && protect \
     && install -m 644 ops/systemd/* /etc/systemd/system/ \
     && systemctl daemon-reload \
     && systemctl restart trace \

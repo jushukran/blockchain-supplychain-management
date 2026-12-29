@@ -14,6 +14,8 @@ sample=/opt/trace/network/.fabric/fabric-samples
 trap '[ $? = 0 ] || { journalctl -u trace -u caddy -n 40 --no-pager; docker ps -a --format "{{.Names}} {{.Status}}" | cut -c1-90; }' EXIT
 
 step "Install on a new machine"
+# A carelessly made machine image: everything open to everyone.
+umask 000; chmod 777 /opt
 mkdir -p /etc/trace /tmp/outside
 # Rehearsals must not send fingerprints to the public timestamp servers.
 printf 'PUBLIC_URL=https://localhost\nHOST=127.0.0.1\nPORT=8095\nTRUST_PROXY_HOPS=1\nANCHOR=off\nNODE_NO_WARNINGS=1\n' > /etc/trace/trace.env
@@ -32,6 +34,8 @@ refused as_trace cat "$sample/test-network/organizations/peerOrganizations/org1.
 refused as_trace cat "$sample/test-network/organizations/fabric-ca/org1/fabric-ca-server.db"
 refused as_trace cat "$sample/test-network/organizations/fabric-ca/org1/fabric-ca-server-config.yaml"
 refused as_trace touch /opt/trace/server/index.js
+refused as_trace touch /opt/trace/ops/new
+refused as_trace mv /opt/trace /opt/moved
 
 step "Use it on the real ledger"
 cd /opt/trace/server
@@ -88,6 +92,7 @@ at() { git -C /opt/trace rev-parse HEAD; }
 good=$(change 'echo "// changed" >> contract/index.js')
 /opt/trace/ops/deploy.sh "$good" > /tmp/deploy1.log 2>&1 || { tail -30 /tmp/deploy1.log; exit 1; }
 [ "$(at)" = "$good" ]; tail -1 /tmp/deploy1.log
+refused as_trace touch /opt/trace/contract/index.js
 grep -o 'Sequence: [0-9]*' /tmp/deploy1.log | sort -u | tail -1
 broken=$(change 'echo "throw new Error(1)" >> server/app.js')
 /opt/trace/ops/deploy.sh "$broken" > /tmp/deploy2.log 2>&1 || true
