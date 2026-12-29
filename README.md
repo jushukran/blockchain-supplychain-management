@@ -1,10 +1,12 @@
 # Trace
 
-Supply chain tracking on Hyperledger Fabric, built for Kenya. It starts with counterfeit alcohol and tracks
-farm produce with the same contract.
+Supply chain tracking on Hyperledger Fabric. It began with counterfeit alcohol in Kenya, and templates now let it
+track any product.
 
 Inspired by [IBM's blockchainbean](https://github.com/IBM-Labs/blockchainbean), which no longer runs because
 Hyperledger Composer was retired. No code is shared with it.
+
+![System architecture](server/public/art/architecture.svg)
 
 ## What it does
 
@@ -12,6 +14,8 @@ Hyperledger Composer was retired. No code is shared with it.
   18-digit scratch code.
 - **Label printers** open each label file with their own key at `/printer`. The producer's office can't read it.
 - **The bottling line** scans each filled bottle. Until then its label is dead, so stolen labels are worthless.
+- **Places and processing steps** record what was done to a batch, where and when, for any product. A batch's journey shows
+  on a map with a timeline, back through its ingredients.
 - **Traders** hand stock over. A transfer counts only when the receiver confirms it.
 - **Buyers** scan the QR to see what the bottle should be and who should be selling it, then scratch and
   enter the code. It says "Genuine" once, ever. The page is in English and Swahili (Swahili not yet reviewed by a
@@ -21,6 +25,36 @@ Hyperledger Composer was retired. No code is shared with it.
 
 [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md) covers what this does and doesn't protect against, other
 blockchains, and what to build next.
+
+## See the blockchain
+
+Sign in and open **Blockchain**. It shows the real blocks from a node, newest on the right, and recomputes every hash to
+check that each block matches its neighbours. Used scratch codes and other contents are never shown, and only the
+regulator sees which record an entry is about. `/architecture` explains the system and needs no sign-in.
+
+## Product templates
+
+A template holds the rules for one kind of product: who may make it, its units, the details each batch must give, which of
+those buyers see, the steps required before it is sent out, and whether amounts are checked against ingredients. The regulator
+manages them under **Templates**, with no change to the contract. Coffee, packaged food, medicine and clothing come ready-made
+in `server/public/presets.json`. They are starting points, not statements of any law.
+
+Saving makes a new version. Each batch keeps the version it was made under. Alcohol and farm produce are built in.
+
+"Bottles" and "packs" are numbered: each has its own label, scratch code and buyer check. "Items" are only counted.
+
+## Places and location
+
+A business adds its farms, plants, stores and shops under **Places**, then picks where it is working. That place goes on
+every batch, step and handover recorded there. It can also have the device's location compared with the place: the
+result ("phone was there" or "elsewhere") is recorded and the device's position is not kept. A phone's location can be
+faked, so treat it as a hint.
+
+The ledger holds a place's type, area and a salted fingerprint. Its name and exact pin stay in the server's database,
+shown only to the owner and the regulator; others see a point rounded to about 11 km. Location needs HTTPS outside localhost.
+Country outlines come from Natural Earth and are served locally, so no map company sees what is looked up.
+
+After seeding, trace `DEMO-COFFEE` for an example.
 
 ## Run it
 
@@ -35,8 +69,8 @@ You need Docker, `jq`, and Node 24 (`nvm use`).
 (cd server && npm start)                # http://localhost:8095
 ```
 
-Each user's access token is in `network/wallet/<name>/identity.json`. Try `TWIGA-DISTILLERS`, `MAMA-ATIENO`
-(a shop), `kra-officer`, and `line-TWIGA-DISTILLERS` (the bottling line).
+Demo usernames and passwords are in `network/wallet/demo-logins.txt`. Try `twiga-distillers`, `mama-atieno`
+(a shop), `kra-officer`, and `line-twiga-distillers` (the bottling line).
 The demo print shop's key file and passphrase are in `network/wallet/CHAPA-PRINTERS/`.
 
 `net.sh stop` pauses the network and keeps the ledger. `net.sh deploy` upgrades the contract.
@@ -50,6 +84,24 @@ the stock version deletes every Fabric network on the machine, so `setup.sh` dis
 (cd server && npm test)                 # API and buyer verdicts, in memory
 (cd server && node scripts/e2e.js)      # everything on the running Fabric network
 ```
+
+## Sign-ins
+
+Each person has their own username and password, tied to one business's ledger certificate. An administrator invites
+people with a link that works once, for 3 days. A business manages its own staff; the regulator manages its own staff
+and each business's administrators. The ledger records the business, and the server records which person acted.
+
+The first administrator, or one who is locked out, gets a link from the server's command line:
+
+```bash
+(cd server && node scripts/account.js admin <username> <identity> <full name>)
+(cd server && node scripts/account.js reset <username>)
+```
+
+Sessions end after 2 idle hours, or 12 hours in all. For real use, serve it over HTTPS with an `https://` `PUBLIC_URL`:
+that also makes the session cookie HTTPS-only.
+
+Behind a proxy, set `TRUST_PROXY_HOPS` to the number of proxies. Otherwise everyone shares one limit on sign-in tries.
 
 ## SMS and USSD
 
@@ -73,8 +125,7 @@ A text is the bottle number, then the scratch code. Start it with `SW` for Swahi
 | `GATEWAY_SECRET` | Long random value (`openssl rand -hex 24`). Callback addresses are `/gateway/<secret>/sms` and `/gateway/<secret>/ussd` |
 | `AT_USERNAME`, `AT_API_KEY`, `AT_SENDER` | Africa's Talking account, and the short code replies come from (optional) |
 | `AT_SMS_URL` | Replaces the messaging address, for the simulator |
-| `GATEWAY_IPS` | Optional list of addresses allowed to call, separated by commas |
-| `TRUST_PROXY_HOPS` | Number of proxies in front of the server. `GATEWAY_IPS` needs this to be right |
+| `GATEWAY_IPS` | Optional list of addresses allowed to call, separated by commas. Behind a proxy it needs `TRUST_PROXY_HOPS` |
 
 Before going live, check the callback field names and any signing against Africa's Talking's current docs: they
 could not be read when this was written. Use HTTPS and keep callback addresses out of proxy logs, because the
@@ -90,5 +141,5 @@ address holds the secret.
 
 ## Not ready for real use
 
-This is a working prototype. The server holds every demo user's keys, sign-in is a plain token, there is one
-orderer, and nothing has had an outside security review.
+This is a working prototype. The server holds every business's ledger keys, sign-in has no second factor, there
+is one orderer, and nothing has had an outside security review.

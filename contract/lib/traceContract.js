@@ -4,16 +4,17 @@ const { Contract } = require('fabric-contract-api');
 const { REGULATOR_MSP, ROLE_ATTR, PARTICIPANT_ATTR } = require('./config');
 const { leafHash, verifyProof } = require('./merkle');
 const ranges = require('./ranges');
+const templates = require('./templates');
 const v = require('./validate');
 
-const KINDS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER', 'PRINTER'];
-const PRODUCERS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER'];
-const CATEGORIES = ['PRODUCE', 'ALCOHOL'];
+const KINDS = ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER', 'PRINTER', 'IMPORTER', 'EXPORTER'];
 // An age X25519 public key. Label files are encrypted to it, so only the regulator may record one.
 const PRINTER_KEY = /^age1[02-9ac-hj-np-z]{58}$/;
-const UNITS = ['GRAM', 'MILLILITRE', 'BOTTLE'];
 const MAX_ANCESTRY = 200;
 const MAX_RANGES = 5000;
+const PLACE_TYPES = ['FARM', 'PLANT', 'WAREHOUSE', 'SHOP', 'PORT', 'LAB', 'OTHER'];
+const MAX_TRAIL = 500;
+const DAY_MS = 86400000;
 
 class TraceContract extends Contract {
     constructor() {
@@ -70,27 +71,145 @@ class TraceContract extends Contract {
         return JSON.stringify((await this._scan(ctx, 'participant', [])).map((r) => r.value));
     }
 
+    // ---- Places ----
+
+    // A place can be someone's home and the ledger is for ever, so its name and pin stay off it. The salted fingerprint
+    // shows whether whoever holds them has changed them since. A place that moves is closed and registered again.
+    async registerPlace(ctx, json) {
+        const caller = await this._caller(ctx);
+        const p = v.parse(json, 'Place');
+        const id = v.id(p.id, 'Place id');
+        const key = this._key(ctx, 'place', id);
+        if (await this._get(ctx, key)) v.fail(`Place ${id} already exists`);
+        if (!/^[0-9a-f]{64}$/.test(p.fingerprint || '')) v.fail('A place needs the fingerprint of its details');
+        const place = {
+            id,
+            owner: caller.id,
+            type: v.oneOf(p.type, PLACE_TYPES, 'Place type'),
+            area: v.text(p.area, 'Area', 60),
+            fingerprint: p.fingerprint,
+            status: 'OPEN',
+            registeredAt: this._now(ctx),
+        };
+        await this._put(ctx, key, place);
+        return JSON.stringify(place);
+    }
+
+    async closePlace(ctx, id) {
+        const caller = await this._caller(ctx);
+        const place = await this._must(ctx, 'place', id, 'Place');
+        if (place.owner !== caller.id) v.fail(`Place ${id} does not belong to ${caller.id}`);
+        if (place.status !== 'OPEN') v.fail(`Place ${id} is already closed`);
+        place.status = 'CLOSED';
+        place.closedAt = this._now(ctx);
+        await this._put(ctx, this._key(ctx, 'place', id), place);
+        return JSON.stringify(place);
+    }
+
+    async listPlaces(ctx) {
+        return JSON.stringify((await this._scan(ctx, 'place', [])).map((r) => r.value));
+    }
+
+    // `located` is the server's comparison of the person's phone with the place. It is a hint: phones can be fooled.
+    async _where(ctx, caller, where) {
+        if (!where) return null;
+        const place = await this._must(ctx, 'place', where.place, 'Place');
+        if (place.owner !== caller.id) v.fail(`Place ${place.id} does not belong to ${caller.id}`);
+        if (place.status !== 'OPEN') v.fail(`Place ${place.id} is closed`);
+        return { place: place.id, located: where.located ? v.oneOf(where.located, ['NEAR', 'FAR'], 'Located') : null };
+    }
+
+    _whereArg(ctx, caller, json) {
+        return this._where(ctx, caller, json ? v.parse(json, 'Where') : null);
+    }
+
+    // ---- Processing: what the holder did to a lot, where and when. The name is free text, so it suits any product. ----
+
+    async recordStep(ctx, lotId, json) {
+        const caller = await this._caller(ctx);
+        const lot = await this._lot(ctx, lotId);
+        this._requireHeld(lot, caller);
+        if (lot.trail.length >= MAX_TRAIL) v.fail(`Lot ${lotId} already has ${MAX_TRAIL} entries`);
+        const batch = await this._batch(ctx, lot.batchId);
+        const s = v.parse(json, 'Step');
+        const where = await this._where(ctx, caller, s.where);
+        if (!where) v.fail('Choose the place where this was done');
+        const work = { name: v.text(s.name, 'Step', 60), startedAt: v.time(s.startedAt, 'Start'), endedAt: v.time(s.endedAt, 'End') };
+        if (work.startedAt > work.endedAt) v.fail('The step ends before it starts');
+        if (work.endedAt > this._now(ctx)) v.fail('The step ends in the future');
+        // producedOn is a local date, which can begin up to a day before the same date in UTC.
+        if (Date.parse(work.startedAt) < Date.parse(batch.producedOn) - DAY_MS) v.fail(`The step starts before ${batch.id} was produced`);
+        const before = { ...lot };
+        lot.trail.push({
+            ...this._step(ctx, 'PROCESSED', caller.id, null, lot.quantity, v.optionalText(s.note, 'Note', 200)), where, work,
+        });
+        await this._putLot(ctx, lot, before);
+        this._emit(ctx, 'LotProcessed', { lotId, by: caller.id, name: work.name });
+        return JSON.stringify(lot);
+    }
+
+    // ---- Templates: the rules for one kind of product ----
+
+    // Every save is a new version. Batches name the version they were made under and carry its rules with them,
+    // so a later change can't alter what an earlier batch had to meet.
+    async saveTemplate(ctx, json) {
+        this._requireRegulator(ctx);
+        const checked = templates.clean(v.parse(json, 'Template'));
+        const old = await this._latestTemplate(ctx, checked.id);
+        const template = { ...checked, version: old ? old.version + 1 : 1, status: 'ACTIVE', savedAt: this._now(ctx) };
+        await this._put(ctx, this._key(ctx, 'template', template.id), template);
+        await this._put(ctx, this._key(ctx, 'templateVersion', template.id, String(template.version)), template);
+        this._emit(ctx, 'TemplateSaved', { id: template.id, version: template.version });
+        return JSON.stringify(template);
+    }
+
+    async setTemplateStatus(ctx, id, status) {
+        this._requireRegulator(ctx);
+        const template = await this._latestTemplate(ctx, v.id(id, 'Template id')) || v.fail(`Template ${id} does not exist`);
+        const changed = { ...template, status: v.oneOf(status, ['ACTIVE', 'RETIRED'], 'Status') };
+        await this._put(ctx, this._key(ctx, 'template', id), changed);
+        return JSON.stringify(changed);
+    }
+
+    async listTemplates(ctx) {
+        const saved = (await this._scan(ctx, 'template', [])).map((r) => r.value);
+        return JSON.stringify([...templates.BUILT_IN.filter((t) => !saved.some((s) => s.id === t.id)), ...saved]);
+    }
+
+    async _latestTemplate(ctx, id) {
+        return await this._get(ctx, this._key(ctx, 'template', id)) || templates.BUILT_IN.find((t) => t.id === id) || null;
+    }
+
+    // The template a batch was made under. Batches older than templates have no version and used the built-in rules.
+    async _templateOf(ctx, { category, templateVersion = 1 }) {
+        return await this._get(ctx, this._key(ctx, 'templateVersion', category, String(templateVersion)))
+            || templates.BUILT_IN.find((t) => t.id === category && t.version === templateVersion)
+            || v.fail(`Template ${category} version ${templateVersion} does not exist`);
+    }
+
     // ---- Production ----
 
     async createBatch(ctx, json) {
-        const caller = await this._caller(ctx, PRODUCERS);
+        const caller = await this._caller(ctx, templates.MAKERS);
         const b = v.parse(json, 'Batch');
         const id = v.id(b.id, 'Batch id');
         const key = this._key(ctx, 'batch', id);
         if (await this._get(ctx, key)) v.fail(`Batch ${id} already exists`);
 
-        const category = v.oneOf(b.category, CATEGORIES, 'Category');
-        const unit = v.oneOf(b.unit, UNITS, 'Unit');
+        const template = await this._latestTemplate(ctx, v.id(b.category, 'Template id')) || v.fail(`Template ${b.category} does not exist`);
+        if (template.status !== 'ACTIVE') v.fail(`The ${template.name} template is retired`);
+        const category = template.id;
+        const unit = v.oneOf(b.unit, template.units, 'Unit');
         const quantity = v.count(b.quantity, 'Quantity');
-        const serialised = unit === 'BOTTLE';
-        if (category === 'ALCOHOL' && caller.kind !== 'MANUFACTURER') {
-            v.fail('Only a licensed manufacturer can create an alcohol batch');
+        const serialised = templates.isNumbered(unit);
+        if (!template.makers.includes(caller.kind)) {
+            v.fail(`Only a licensed ${template.makers.join(' or ').toLowerCase()} can make this: ${template.name}`);
         }
         if (serialised && !/^[0-9a-f]{64}$/.test(b.merkleRoot || '')) {
-            v.fail('A bottled batch needs the Merkle root of its labels');
+            v.fail('A numbered batch needs the Merkle root of its labels');
         }
         if (serialised) {
-            if (!/^[0-9a-f]{64}$/.test(b.labelFile || '')) v.fail('A bottled batch needs the hash of its encrypted label file');
+            if (!/^[0-9a-f]{64}$/.test(b.labelFile || '')) v.fail('A numbered batch needs the hash of its encrypted label file');
             const printer = await this._participant(ctx, b.printer);
             if (printer.kind !== 'PRINTER') v.fail(`${printer.id} is not a licensed label printer`);
             this._requireActive(ctx, printer);
@@ -99,12 +218,18 @@ class TraceContract extends Contract {
         const batch = {
             id,
             category,
+            templateVersion: template.version,
+            balance: template.balance,
+            requiredSteps: template.requiredSteps,
+            details: templates.details(template, b.details),
             product: v.text(b.product, 'Product name'),
             unit,
             quantity,
-            unitVolumeMl: serialised ? v.count(b.unitVolumeMl, 'Bottle size (ml)', 100000) : null,
+            packSize: unit === 'PACK' ? v.count(b.packSize, 'Pack size', 1e9) : null,
+            packUnit: unit === 'PACK' ? v.oneOf(b.packUnit, templates.CONTENT_UNITS, 'Pack contents') : null,
+            unitVolumeMl: unit === 'BOTTLE' ? v.count(b.unitVolumeMl, 'Bottle size (ml)', 100000) : null,
             // Alcohol strength in hundredths of a percent: 40% is 4000.
-            abv: category === 'ALCOHOL' ? v.count(b.abv, 'Alcohol strength', 10000) : null,
+            abv: template.balance === 'ALCOHOL' ? v.count(b.abv, 'Alcohol strength', 10000) : null,
             producer: caller.id,
             origin: v.text(b.origin, 'Origin'),
             producedOn: v.date(b.producedOn, 'Production date'),
@@ -122,6 +247,7 @@ class TraceContract extends Contract {
         await this._put(ctx, key, batch);
         if (serialised) await this._put(ctx, this._key(ctx, 'activation', id), { batchId: id, active: [], finishedAt: null });
 
+        const where = await this._where(ctx, caller, b.where);
         const lot = {
             id,
             batchId: id,
@@ -133,7 +259,7 @@ class TraceContract extends Contract {
             status: 'HELD',
             recipient: null,
             splits: 0,
-            trail: [this._step(ctx, 'PRODUCED', caller.id, null, quantity)],
+            trail: [{ ...this._step(ctx, 'PRODUCED', caller.id, null, quantity), where }],
         };
         await this._putLot(ctx, lot, null);
         this._emit(ctx, 'BatchCreated', { id, producer: caller.id, category, quantity, unit });
@@ -145,7 +271,7 @@ class TraceContract extends Contract {
         const seen = new Set();
         const used = [];
         let measureIn = 0;
-        let comparable = inputs.length > 0;
+        let comparable = inputs.length > 0 && batch.balance !== 'NONE';
         const outMeasure = this._measure(batch);
 
         for (const input of inputs) {
@@ -158,7 +284,7 @@ class TraceContract extends Contract {
             const source = await this._batch(ctx, lot.batchId);
             this._requireHeld(lot, caller);
             await this._requireNotRecalled(ctx, source);
-            if (source.unit === 'BOTTLE') v.fail(`Lot ${lotId} is bottled and can't be used as an ingredient`);
+            if (templates.isNumbered(source.unit)) v.fail(`Lot ${lotId} is already packed for sale and can't be used as an ingredient`);
             if (quantity > lot.quantity) v.fail(`Lot ${lotId} has only ${lot.quantity} left`);
 
             const inMeasure = this._measure({ ...source, quantity });
@@ -181,16 +307,17 @@ class TraceContract extends Contract {
     }
 
     // Spirit is diluted before bottling, so alcohol is balanced on pure alcohol and not on volume.
-    _measure({ category, unit, quantity, unitVolumeMl, abv }) {
-        const amount = quantity * (unit === 'BOTTLE' ? unitVolumeMl : 1);
-        if (category === 'ALCOHOL' && unit !== 'GRAM') return { kind: 'PURE_ALCOHOL', amount: amount * abv };
-        return { kind: unit === 'GRAM' ? 'MASS' : 'VOLUME', amount };
+    _measure({ unit, quantity, unitVolumeMl, packSize, packUnit, abv }) {
+        const amount = quantity * (unitVolumeMl || packSize || 1);
+        const content = packUnit || (unit === 'BOTTLE' ? 'MILLILITRE' : unit);
+        if (abv && content === 'MILLILITRE') return { kind: 'PURE_ALCOHOL', amount: amount * abv };
+        return { kind: content, amount };
     }
 
     // ---- Bottling: a label is dead until the line scans it on a filled bottle ----
 
-    async activateUnits(ctx, batchId, rangesJson) {
-        const { batch, activation } = await this._bottling(ctx, batchId);
+    async activateUnits(ctx, batchId, rangesJson, whereJson) {
+        const { caller, batch, activation } = await this._bottling(ctx, batchId);
         await this._requireNotRecalled(ctx, batch);
         const added = v.parse(rangesJson, 'Bottle numbers');
         if (!Array.isArray(added) || !added.length || added.length > MAX_RANGES) v.fail(`Send 1 to ${MAX_RANGES} ranges of bottle numbers`);
@@ -199,7 +326,10 @@ class TraceContract extends Contract {
             if (this._serial(batch, range[0]) > this._serial(batch, range[1])) v.fail('A range must start before it ends');
         }
         activation.active = ranges.merge([...activation.active, ...added]);
-        if (activation.active.length > MAX_RANGES) v.fail('Too many gaps in this run. Scan the missing bottles first');
+        if (activation.active.length > MAX_RANGES) v.fail('Too many gaps in this run. Scan the missing labels first');
+        activation.startedAt ??= this._now(ctx);
+        activation.lastAt = this._now(ctx);
+        activation.where = await this._whereArg(ctx, caller, whereJson) || activation.where || null;
         await this._put(ctx, this._key(ctx, 'activation', batchId), activation);
         this._emit(ctx, 'UnitsActivated', { batchId, ranges: added });
         return JSON.stringify(activation);
@@ -230,10 +360,10 @@ class TraceContract extends Contract {
     }
 
     async _bottling(ctx, batchId) {
-        const caller = await this._caller(ctx, PRODUCERS, 'line');
+        const caller = await this._caller(ctx, templates.MAKERS, 'line');
         const batch = await this._batch(ctx, batchId);
         if (batch.producer !== caller.id) v.fail(`Batch ${batchId} is not made by ${caller.id}`);
-        if (batch.unit !== 'BOTTLE') v.fail(`Batch ${batchId} has no numbered bottles`);
+        if (!templates.isNumbered(batch.unit)) v.fail(`Batch ${batchId} has no numbered bottles or packs`);
         const activation = await this._activation(ctx, batchId);
         if (activation.finishedAt) v.fail(`Bottling of ${batchId} is finished`);
         return { caller, batch, activation };
@@ -246,7 +376,7 @@ class TraceContract extends Contract {
 
     // ---- Custody: a transfer completes only when the receiver confirms it ----
 
-    async dispatchLot(ctx, lotId, recipientId, quantityArg) {
+    async dispatchLot(ctx, lotId, recipientId, quantityArg, whereJson) {
         const caller = await this._caller(ctx);
         const lot = await this._lot(ctx, lotId);
         this._requireHeld(lot, caller);
@@ -259,13 +389,19 @@ class TraceContract extends Contract {
         const quantity = v.count(quantityArg, 'Quantity');
         if (quantity > lot.quantity) v.fail(`Lot ${lotId} has only ${lot.quantity} left`);
         let last = null;
-        if (batch.unit === 'BOTTLE') {
+        if (caller.id === batch.producer) {
+            const done = lot.trail.filter((s) => s.work).map((s) => s.work.name.toLowerCase());
+            const missing = (batch.requiredSteps || []).filter((name) => !done.includes(name.toLowerCase()));
+            if (missing.length) v.fail(`Record this before sending it out: ${missing.join(', ')}`);
+        }
+        if (templates.isNumbered(batch.unit)) {
             const activation = await this._activation(ctx, batch.id);
             const ready = ranges.ready(activation, lot);
-            if (quantity > ready) v.fail(`Only ${ready} bottles from number ${lot.from} are activated. Scan the rest or finish the bottling run`);
+            if (quantity > ready) v.fail(`Only ${ready} from number ${lot.from} are activated. Scan the rest or finish the run`);
             last = ranges.reach(activation.active, lot.from, quantity);
         }
 
+        const where = await this._whereArg(ctx, caller, whereJson);
         const before = { ...lot };
         let moving = lot;
         let movingBefore = before;
@@ -287,14 +423,14 @@ class TraceContract extends Contract {
         }
         moving.status = 'IN_TRANSIT';
         moving.recipient = recipient.id;
-        moving.trail.push(this._step(ctx, 'DISPATCHED', caller.id, recipient.id, quantity));
+        moving.trail.push({ ...this._step(ctx, 'DISPATCHED', caller.id, recipient.id, quantity), where });
         await this._putLot(ctx, moving, movingBefore);
         this._emit(ctx, 'LotDispatched', { lotId: moving.id, from: caller.id, to: recipient.id, quantity });
         return JSON.stringify(moving);
     }
 
-    async receiveLot(ctx, lotId, note) {
-        return this._settle(ctx, lotId, 'RECEIVED', note);
+    async receiveLot(ctx, lotId, note, whereJson) {
+        return this._settle(ctx, lotId, 'RECEIVED', note, whereJson);
     }
 
     async rejectLot(ctx, lotId, note) {
@@ -306,20 +442,20 @@ class TraceContract extends Contract {
         return this._settle(ctx, lotId, 'CANCELLED', v.text(note, 'Reason'));
     }
 
-    async _settle(ctx, lotId, action, note) {
+    async _settle(ctx, lotId, action, note, whereJson) {
         const caller = await this._caller(ctx);
         const lot = await this._lot(ctx, lotId);
         const expected = action === 'CANCELLED' ? lot.holder : lot.recipient;
         if (lot.status !== 'IN_TRANSIT' || expected !== caller.id) {
             v.fail(`Lot ${lotId} is not on its way ${action === 'CANCELLED' ? 'from' : 'to'} ${caller.id}`);
         }
+        const where = await this._whereArg(ctx, caller, whereJson);
         const before = { ...lot };
         const sender = lot.holder;
         if (action === 'RECEIVED') lot.holder = caller.id;
         lot.status = 'HELD';
         lot.recipient = null;
-        lot.trail.push(this._step(ctx, action, sender, caller.id, lot.quantity,
-            v.optionalText(note, 'Note', 200)));
+        lot.trail.push({ ...this._step(ctx, action, sender, caller.id, lot.quantity, v.optionalText(note, 'Note', 200)), where });
         await this._putLot(ctx, lot, before);
         this._emit(ctx, 'LotSettled', { lotId, action, from: sender, by: caller.id });
         return JSON.stringify(lot);
@@ -358,7 +494,8 @@ class TraceContract extends Contract {
         const batch = await this._batch(ctx, batchId);
         const ancestors = await this._ancestors(ctx, batch);
         const lots = (await this._lotsOf(ctx, batchId));
-        return JSON.stringify({ batch, ancestors, recalledBy: this._recalled([batch, ...ancestors]), lots });
+        const bottling = templates.isNumbered(batch.unit) ? await this._activation(ctx, batchId) : null;
+        return JSON.stringify({ batch, template: await this._templateOf(ctx, batch), ancestors, recalledBy: this._recalled([batch, ...ancestors]), lots, bottling });
     }
 
     async checkUnit(ctx, batchId, serialArg) {
@@ -371,6 +508,7 @@ class TraceContract extends Contract {
         const ancestors = await this._ancestors(ctx, batch);
         return JSON.stringify({
             batch,
+            template: await this._templateOf(ctx, batch),
             serial,
             lot,
             holder,
@@ -433,7 +571,7 @@ class TraceContract extends Contract {
         const id = ctx.clientIdentity.getAttributeValue(PARTICIPANT_ATTR);
         if (!id) v.fail('This identity is not linked to a participant');
         const actual = ctx.clientIdentity.getAttributeValue(ROLE_ATTR);
-        if (role && actual !== role) v.fail('Only the bottling line can do this');
+        if (role && actual !== role) v.fail('Only the bottling or packing line can do this');
         if (!role && actual) v.fail(`A ${actual} login can't do this`);
         const record = await this._participant(ctx, id);
         // Each organisation's CA can put any name in a certificate, so the name counts only from its own MSP.
@@ -482,9 +620,9 @@ class TraceContract extends Contract {
     }
 
     _serial(batch, value) {
-        if (batch.unit !== 'BOTTLE') v.fail(`Batch ${batch.id} has no numbered bottles`);
+        if (!templates.isNumbered(batch.unit)) v.fail(`Batch ${batch.id} has no numbered bottles or packs`);
         const serial = v.count(value, 'Bottle number');
-        if (serial > batch.quantity) v.fail(`Batch ${batch.id} has only ${batch.quantity} bottles`);
+        if (serial > batch.quantity) v.fail(`Batch ${batch.id} has only ${batch.quantity} numbers`);
         return serial;
     }
 

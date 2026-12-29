@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Issues a certificate and an API token for one user.
+# Issues a certificate for one ledger identity. People get sign-ins with server/scripts/account.js.
 # usage: enrol.sh participant <PARTICIPANT-ID> | enrol.sh line <PARTICIPANT-ID> | enrol.sh regulator <name> | enrol.sh public
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -35,7 +35,7 @@ FABRIC_CA_CLIENT_HOME="$dir" fabric-ca-client enroll -u "https://trace-$name:$se
 
 cp "$dir"/msp/signcerts/*.pem "$dir/cert.pem"
 cp "$dir"/msp/keystore/*_sk "$dir/key.pem"
-printf '{"name":"%s","participant":"%s","type":"%s","org":"%s","mspId":"%s","token":"%s"}\n' \
-  "$name" "$participant" "$1" "$org" "$msp" "$(openssl rand -hex 24)" > "$dir/identity.json"
+printf '{"name":"%s","participant":"%s","type":"%s","org":"%s","mspId":"%s"}\n' \
+  "$name" "$participant" "$1" "$org" "$msp" > "$dir/identity.json"
 rm -rf "$dir/msp" "$dir/enrol.log" "$dir/fabric-ca-client-config.yaml"
 echo "enrolled $name ($msp)"

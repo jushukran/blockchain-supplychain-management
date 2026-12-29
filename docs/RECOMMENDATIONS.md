@@ -101,7 +101,8 @@ adds cost and no trust.
 2. **Cap seals, and printing on the bottling line.** The largest remaining holes.
 3. **SMS and USSD checks, and Swahili (built, tested only against a simulator).** Many buyers of the riskiest
    cheap spirits have no smartphone. Still needed: a gateway account, a short code, and a native speaker's review.
-4. **Real sign-in.** Access tokens are fine for a demo, not for licensed businesses.
+4. **Real sign-in (built).** Each person has a password and an invite from their administrator. Still needed: a second
+   factor, first for the regulator, and each organisation holding its own ledger keys.
 5. **Field app (Expo).** Scan to receive, working offline and syncing later. Reuse the app starter's
    interface kit, but let the ledger decide roles and permissions.
 6. **Checkpoints.** Lab tests and inspections that must pass before stock can move, an idea from SystemsTracker.

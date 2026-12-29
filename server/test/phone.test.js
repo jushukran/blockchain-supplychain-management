@@ -37,7 +37,7 @@ const EXPECTED = {
     en: {
         key: '1', prefix: '', registered: /^CON Registered\. Not yet proven genuine.*DUKA Ltd, Nakuru/, genuine: /Genuine\. /, opened: /This bottle was already opened/,
         inactive: /This label was never activated/, recalled: /Recalled\. Do not drink.*Methanol/, wrong: /This code does not match/,
-        unknown: /Not on the register/, mistyped: /bottle number is mistyped/, short: /has 18 digits/,
+        unknown: /Not on the register/, mistyped: /number is mistyped/, short: /has 18 digits/,
     },
     sw: {
         key: '2', prefix: 'SW ', registered: /^CON Imesajiliwa\. Bado haijathibitishwa.*DUKA Ltd, Nakuru/, genuine: /Halisi\. /, opened: /Chupa hii tayari ilifunguliwa/,

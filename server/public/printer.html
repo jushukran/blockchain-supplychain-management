@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Label printer</title>
+  <link rel="icon" href="/art/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <header class="bar row between"><a class="brand" href="/"><img class="mark" src="/art/mark.svg" alt=""><strong>Trace</strong></a> <a href="/architecture">How it works</a></header>
   <main class="console stack">
-    <h1>Label printer</h1>
-    <p class="muted">Label files open only with your key. Your key and the scratch codes stay in this browser.</p>
+    <div class="with-icon"><img class="icon" src="/art/printer.svg" alt=""><div><h1>Label printer</h1>
+    <p class="muted">Label files open only with your key. Your key and the scratch codes stay in this browser.</p></div></div>
     <form class="card stack" id="open-file">
       <h2>Open a label file</h2>
       <div class="fields">
@@ -23,7 +25,7 @@
     <section class="card stack" id="result" hidden>
       <h2 id="batch"></h2>
       <div class="labels" id="sample"></div>
-      <p class="muted">Print the QR and the 10-digit bottle number on the outside, and the 18-digit code under a scratch panel across the cap. Delete the saved list when the job is done.</p>
+      <p class="muted">Print the QR and the 10-digit number on the outside, and the 18-digit code under a scratch panel across the opening, so that it tears when the bottle or pack is opened. Delete the saved list when the job is done.</p>
       <button type="button" id="save-csv">Save the list for the printing machine</button>
     </section>
     <form class="card stack" id="make-key">

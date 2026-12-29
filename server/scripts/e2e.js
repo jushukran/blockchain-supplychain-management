@@ -9,12 +9,13 @@ const path = require('node:path');
 const ledger = require('../ledger');
 const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
+const { createAccounts } = require('../accounts');
 const { createApp } = require('../app');
 const { createSmsSender } = require('../phone');
 const { fakeSmsApi, phone } = require('./phoneSim');
 
 const run = Date.now().toString(36).toUpperCase();
-const token = (name) => ledger.users().find((u) => u.name === name).token;
+const cookies = {};
 const [D, M, R, F, C, REG] = ['TWIGA-DISTILLERS', 'BARABARA-MOVERS', 'MAMA-ATIENO', 'WANJIKU-FARM', 'MLIMA-COOP', 'kra-officer'];
 const LINE = 'line-TWIGA-DISTILLERS';
 const wallet = path.join(__dirname, '..', '..', 'network', 'wallet', 'CHAPA-PRINTERS');
@@ -27,7 +28,7 @@ let failed = 0;
 async function http(url, { as, body, expect = 200 } = {}) {
     const res = await fetch(`${base}/api${url}`, {
         method: body ? 'POST' : 'GET',
-        headers: { ...(as && { Authorization: `Bearer ${token(as)}` }), 'Content-Type': 'application/json' },
+        headers: { ...(as && { Cookie: cookies[as] }), 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body),
     });
     const data = await res.json();
@@ -46,7 +47,7 @@ async function check(name, work) {
 }
 // Does what the print shop does: fetch the locked file, check it against the ledger, open it with the printer's key.
 async function printed(made) {
-    const res = await fetch(`${base}/api/batches/${made.batch.id}/labels`, { headers: { Authorization: `Bearer ${token(D)}` } });
+    const res = await fetch(`${base}/api/batches/${made.batch.id}/labels`, { headers: { Cookie: cookies[D] } });
     const file = new Uint8Array(await res.arrayBuffer());
     const hash = crypto.createHash('sha256').update(file).digest('hex');
     assert.equal((await http(`/label-file/${hash}`)).id, made.batch.id);
@@ -128,8 +129,8 @@ const flows = [
             const made = await http('/batches', { as: D, expect: 201, body: bottles(id, 10) });
             const rows = await printed(made);
             assert.equal(JSON.stringify(made).includes(rows[0].code), false);
-            assert.match((await activate(id, 1, 10, 400, D)).error, /Only the bottling line/);
-            assert.match((await http(`/lots/${id}/dispatch`, { as: D, expect: 400, body: { to: R, quantity: 1 } })).error, /Only 0 bottles/);
+            assert.match((await activate(id, 1, 10, 400, D)).error, /Only the bottling or packing line/);
+            assert.match((await http(`/lots/${id}/dispatch`, { as: D, expect: 400, body: { to: R, quantity: 1 } })).error, /Only 0/);
             await Promise.all([activate(id, 1, 3), activate(id, 5, 8)]);
             assert.equal((await claim(id, rows[8])).verdict.title, 'This label was never activated');
             assert.equal((await http(`/batches/${id}/finish`, { as: LINE, body: {} })).voided, 3);
@@ -164,10 +165,38 @@ const flows = [
         const make = (as, id, quantity, inputs, expect = 201) => http('/batches', { as, expect, body: { id, category: 'PRODUCE', unit: 'GRAM', quantity, product: 'Coffee', origin: 'Nyeri', producedOn: '2026-12-10', inputs } });
         await check('farm produce keeps its origin and cannot grow', async () => {
             await make(F, cherry, 100000);
+            const farm = await http('/places', { as: F, expect: 201, body: { name: `Yard ${run}`, type: 'FARM', area: 'Nyeri, Kenya', lat: -0.42461, lng: 36.95143 } });
+            const at = '2026-12-12T08:00:00.000Z';
+            await http(`/lots/${cherry}/steps`, { as: F, expect: 201, body: { name: 'Drying', startedAt: at, endedAt: at, place: farm.id, position: { lat: -0.42461, lng: 36.95143, accuracy: 10 } } });
             await move(cherry, F, C, 100000);
             assert.match((await make(C, beans, 100001, [{ lotId: cherry, quantity: 100000 }], 400)).error, /larger than/);
             await make(C, beans, 18000, [{ lotId: cherry, quantity: 100000 }]);
-            assert.deepEqual((await http(`/trace/${beans}`, { as: C })).ancestors.map((a) => a.producer), [F]);
+            const found = await http(`/trace/${beans}`, { as: C });
+            assert.deepEqual(found.ancestors.map((a) => a.producer), [F]);
+            const drying = found.journey.steps.find((s) => s.work);
+            assert.deepEqual([drying.work.name, drying.where.located, found.journey.places[0].lat], ['Drying', 'NEAR', -0.4]);
+            await http(`/places/${farm.id}/close`, { as: F, body: {} });
+        });
+    },
+
+    async function templates() {
+        const id = `TEA-${run}`;
+        const beans = `LEAF-${run}`;
+        await check('a new product type works end to end, numbered packs and required steps included', async () => {
+            await http('/templates', { as: REG, expect: 201, body: {
+                id, name: `Tea ${run}`, units: ['GRAM', 'PACK'], makers: ['FARMER'], balance: 'AMOUNT', steps: ['Withering'], requiredSteps: ['Tasting'],
+                fields: [{ key: 'grade', label: 'Grade', type: 'CHOICE', options: ['BP1', 'PF1'], required: true, public: true }, { key: 'cost', label: 'Cost', type: 'NUMBER' }],
+            } });
+            const body = { id: beans, category: id, unit: 'GRAM', quantity: 1000, product: 'Tea', origin: 'Kericho', producedOn: '2026-12-20', details: { grade: 'BP1', cost: 777123 } };
+            assert.match((await http('/batches', { as: F, expect: 400, body: { ...body, details: { grade: 'X' } } })).error, /Grade must be one of/);
+            const packs = `BOX-${run}`;
+            const made = await http('/batches', { as: F, expect: 201, body: { ...body, id: packs, unit: 'PACK', quantity: 4, packSize: 250, packUnit: 'GRAM', printer: 'CHAPA-PRINTERS' } });
+            assert.equal(made.batch.templateVersion, 1);
+            const seen = await http(`/check/${packs}/1`);
+            assert.deepEqual([seen.verdict.title, seen.details], ['This label was never activated', [{ label: 'Grade', labelSw: null, type: 'CHOICE', value: 'BP1' }]]);
+            assert.match((await http(`/lots/${packs}/dispatch`, { as: F, expect: 400, body: { to: R, quantity: 1 } })).error, /before sending it out: Tasting/);
+            await http(`/templates/${id}/status`, { as: REG, body: { status: 'RETIRED' } });
+            assert.match((await http('/batches', { as: F, expect: 400, body })).error, /is retired/);
         });
     },
 
@@ -188,6 +217,15 @@ async function main() {
     const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     base = `http://127.0.0.1:${server.address().port}`;
+    const accounts = createAccounts(db);
+    for (const name of [D, M, R, F, C, REG, LINE]) {
+        const res = await fetch(`${base}/api/auth/accept`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: accounts.invite(accounts.add({ username: name, name, identity: name })), password: crypto.randomBytes(12).toString('hex') }),
+        });
+        assert.equal(res.status, 200);
+        [cookies[name]] = res.headers.get('set-cookie').split(';');
+    }
     await Promise.all(flows.map((flow) => flow()));
     fs.rmSync(dir, { recursive: true });
     console.log(failed ? `${failed} failed` : 'all passed');

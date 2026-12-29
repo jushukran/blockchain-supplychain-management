@@ -40,7 +40,7 @@ const normaliseCode = (code) => String(code || '').toUpperCase().replace(/[\s-]/
 // The codes go straight into a file only the printer can open. Hashes are all that is kept in the clear.
 function create(batchId, count) {
     if (!Number.isInteger(count) || count < 1 || count > MAX_LABELS) {
-        throw Object.assign(new Error(`A bottled batch must have 1 to ${MAX_LABELS} bottles`), { status: 400 });
+        throw Object.assign(new Error(`A numbered batch must have 1 to ${MAX_LABELS} labels`), { status: 400 });
     }
     const codes = Array.from({ length: count }, newCode);
     const leaves = codes.map((code, i) => merkle.leafHash(batchId, i + 1, code));

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const { CommitError, EndorseError, connect, hash, signers } = require('@hyperledger/fabric-gateway');
+const blocks = require('./blocks');
 
 const NETWORK = path.join(__dirname, '..', 'network');
 const ORGS = path.join(NETWORK, '.fabric/fabric-samples/test-network/organizations/peerOrganizations');
@@ -12,7 +13,7 @@ const WALLET = path.join(NETWORK, 'wallet');
 const PEERS = { org1: 'localhost:7051', org2: 'localhost:9051' };
 
 const clients = {};
-const contracts = new Map();
+const networks = new Map();
 
 function clientFor(org) {
     if (!clients[org]) {
@@ -23,8 +24,8 @@ function clientFor(org) {
     return clients[org];
 }
 
-function contractFor(user) {
-    if (!contracts.has(user.name)) {
+function networkFor(user) {
+    if (!networks.has(user.name)) {
         const dir = path.join(WALLET, user.name);
         const gateway = connect({
             client: clientFor(user.org),
@@ -36,9 +37,9 @@ function contractFor(user) {
             submitOptions: () => ({ deadline: Date.now() + 5000 }),
             commitStatusOptions: () => ({ deadline: Date.now() + 30000 }),
         });
-        contracts.set(user.name, gateway.getNetwork('trace').getContract('trace'));
+        networks.set(user.name, gateway.getNetwork('trace'));
     }
-    return contracts.get(user.name);
+    return networks.get(user.name);
 }
 
 const decode = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
@@ -53,7 +54,7 @@ function contractMessage(error) {
 }
 
 async function run(user, submit, fn, args) {
-    const contract = contractFor(user);
+    const contract = networkFor(user).getContract('trace');
     const strings = args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a)));
     for (let attempt = 1; ; attempt += 1) {
         try {
@@ -73,6 +74,18 @@ async function run(user, submit, fn, args) {
     }
 }
 
+// Fabric's own query contract serves the raw blocks. They never change, so each is read and checked once.
+const system = (user, fn, ...args) => networkFor(user).getContract('qscc').evaluateTransaction(fn, 'trace', ...args.map(String));
+const readBlocks = new Map();
+async function block(user, number) {
+    if (!readBlocks.has(number)) {
+        if (readBlocks.size > 1000) readBlocks.clear();
+        readBlocks.set(number, blocks.readBlock(await system(user, 'GetBlockByNumber', number)));
+    }
+    return readBlocks.get(number);
+}
+const chainInfo = async (user) => blocks.readInfo(await system(user, 'GetChainInfo'));
+
 // Re-read on every call so a newly enrolled user works without a restart.
 function users() {
     if (!fs.existsSync(WALLET)) return [];
@@ -84,16 +97,11 @@ function users() {
         .map((u) => ({ ...u, participant: u.participant ?? (u.type === 'participant' ? u.name : '') }));
 }
 
-function userByToken(token) {
-    const given = crypto.createHash('sha256').update(token).digest();
-    return users().find((u) => u.type !== 'public'
-        && crypto.timingSafeEqual(given, crypto.createHash('sha256').update(u.token).digest()));
-}
-
+const identity = (name) => users().find((u) => u.type !== 'public' && u.name === name);
 const publicUser = () => users().find((u) => u.type === 'public');
 
 module.exports = {
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
-    users, userByToken, publicUser,
+    block, chainInfo, users, identity, publicUser,
 };
