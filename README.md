@@ -108,6 +108,10 @@ the stock version deletes every Fabric network on the machine, so `setup.sh` dis
 (cd server && node scripts/e2e.js)      # everything on the running Fabric network
 ```
 
+GitHub runs these on every push, and also installs Trace on a new Linux machine, backs it up, deletes it and restores it.
+
+To run Trace on a real server, see [docs/HOSTING.md](docs/HOSTING.md).
+
 ## Sign-ins
 
 Each person has their own username and password, tied to one business's ledger certificate. An administrator invites

@@ -14,7 +14,11 @@ git -C fabric-samples checkout -qf "$SAMPLES_COMMIT"
 # which breaks other Fabric projects on the same machine.
 if ! fabric-samples/bin/peer version 2>/dev/null | grep -q "v${FABRIC_VERSION}"; then
   curl -fsSL "https://raw.githubusercontent.com/hyperledger/fabric/v${FABRIC_VERSION}/scripts/install-fabric.sh" -o install-fabric.sh
+  # Its downloads are named arm64, but it asks for what Linux calls the same processor.
+  perl -pi -e 's,s/x86_64/amd64/g,s/x86_64/amd64/g;s/aarch64/arm64/,' install-fabric.sh
   bash install-fabric.sh --fabric-version "$FABRIC_VERSION" --ca-version "$FABRIC_CA_VERSION" binary
+  # It reports success even when a download failed.
+  fabric-samples/bin/peer version | grep "v${FABRIC_VERSION}" >/dev/null || { echo "error: the Fabric programs did not download" >&2; exit 1; }
 fi
 
 pids=()

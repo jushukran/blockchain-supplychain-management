@@ -24,11 +24,12 @@ function clientFor(org) {
     return clients[org];
 }
 
-function networkFor(user) {
-    if (!networks.has(user.key)) {
+function networkFor(user, org = user.org) {
+    const key = `${user.key}@${org}`;
+    if (!networks.has(key)) {
         const dir = path.join(folder(user.workspace), user.name);
         const gateway = connect({
-            client: clientFor(user.org),
+            client: clientFor(org),
             identity: { mspId: user.mspId, credentials: fs.readFileSync(path.join(dir, 'cert.pem')) },
             signer: signers.newPrivateKeySigner(crypto.createPrivateKey(fs.readFileSync(path.join(dir, 'key.pem')))),
             hash: hash.sha256,
@@ -37,9 +38,9 @@ function networkFor(user) {
             submitOptions: () => ({ deadline: Date.now() + 5000 }),
             commitStatusOptions: () => ({ deadline: Date.now() + 30000 }),
         });
-        networks.set(user.key, gateway.getNetwork('trace'));
+        networks.set(key, gateway.getNetwork('trace'));
     }
-    return networks.get(user.key);
+    return networks.get(key);
 }
 
 const decode = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
@@ -85,6 +86,13 @@ async function block(user, number, fresh = false) {
     }
     return readBlocks.get(number);
 }
+// Each node must be able to get the other's approval, or nothing can be recorded. After a start they need a moment to find
+// each other, while questions are already answered. The approved request is dropped, so nothing is written.
+async function ready() {
+    const user = publicUser();
+    await Promise.all(Object.keys(PEERS).map((org) => networkFor(user, org).getContract('trace')
+        .newProposal('batchByLabelFile', { arguments: ['0'.repeat(64)] }).endorse()));
+}
 const envelopes = async (user, number) => blocks.envelopes(await system(user, 'GetBlockByNumber', number));
 const chainInfo = async (user) => blocks.readInfo(await system(user, 'GetChainInfo'));
 
@@ -114,5 +122,5 @@ function identities(workspace = '') {
 module.exports = {
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
-    block, chainInfo, envelopes, identities, identity, publicUser,
+    block, chainInfo, envelopes, identities, identity, publicUser, ready,
 };

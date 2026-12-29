@@ -116,6 +116,7 @@ function createAnchors({ db, ledger, timestamps = null, now = () => new Date() }
 
     const api = {
         on: Boolean(timestamps),
+        audit,
         run: () => {
             running ??= runOnce().finally(() => { running = null; });
             return running;

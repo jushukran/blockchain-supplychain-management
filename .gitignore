@@ -9,6 +9,7 @@ server/data/
 *.labels.csv
 *.labels.age
 printer-key*.age
+trace-backup-key*
 # Holds a machine-specific Node path
 .claude/launch.json
 NOTES.md

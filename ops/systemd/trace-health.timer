@@ -1,0 +1,9 @@
+[Unit]
+Description=Trace health check
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

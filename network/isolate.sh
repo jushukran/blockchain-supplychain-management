@@ -22,3 +22,35 @@ grep -rlE 'example\.com|fabric_test|ca_org|ca_orderer|hyperledger-fabric$|:lates
 
 # The stock teardown matches every project's chaincode containers and images. Use network/net.sh.
 perl -0pi -e 's/function networkDown\(\) \{\n(?!  fatalln)/function networkDown() {\n  fatalln "Use network\/net.sh"\n/' "$net/network.sh"
+
+# The sample is made for a laptop: published default passwords, and every port open to the network. Docker's ports go
+# around a firewall, so they are bound to this machine instead.
+secret_file=.fabric/ca-secret
+if [ ! -s "$secret_file" ]; then
+  (umask 077 && printf 'ca-%s' "$(openssl rand -hex 24)" > "$secret_file")
+fi
+CA_SECRET=$(cat "$secret_file")
+export CA_SECRET
+for f in "$net"/compose/compose-test-net.yaml "$net"/compose/compose-ca.yaml; do
+  perl -0pi -e '
+    s/^(\s+- "?)(\d+:\d+"?)$/${1}127.0.0.1:$2/mg;
+    s/^(    container_name: \S+\n)(?!    restart:)/$1    restart: unless-stopped\n    logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }\n/mg;
+    s/fabric-ca-server start -b admin:adminpw -d/fabric-ca-server start/g;
+  ' "$f"
+done
+# Certificates last two years instead of one. ops/health.sh warns 60 days before one runs out.
+for org in org1 org2 ordererOrg; do
+  perl -pi -e 's/^(\s+pass: )adminpw$/$1$ENV{CA_SECRET}/; s/expiry: 8760h$/expiry: 17520h/' "$net/organizations/fabric-ca/$org/fabric-ca-server-config.yaml"
+  chmod 600 "$net/organizations/fabric-ca/$org/fabric-ca-server-config.yaml"
+done
+# "set -x" would print the secret.
+perl -pi -e '
+  s/^\s*(\{ )?set -x.*\n//;
+  s/(https:\/\/[^:@\s]+:)(?!\$\{CA_SECRET\})[^@\s]+pw\@/$1\${CA_SECRET}@/g;
+  s/--id\.secret (?!"\$\{CA_SECRET\}")\S+/--id.secret "\${CA_SECRET}"/g;
+' "$net/organizations/fabric-ca/registerEnroll.sh"
+if grep -hv '^#' "$net/organizations/fabric-ca/registerEnroll.sh" "$net/compose/compose-ca.yaml" "$net"/organizations/fabric-ca/{org1,org2,ordererOrg}/*.yaml \
+    | grep -E 'adminpw|[a-z0-9}]pw(@| |$)' >/dev/null; then
+  echo "error: a default password is still in the network's setup files" >&2
+  exit 1
+fi
