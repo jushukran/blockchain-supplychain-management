@@ -1,0 +1,9 @@
+[Unit]
+Description=Trace nightly backup, after the daily fingerprint
+
+[Timer]
+OnCalendar=*-*-* 01:40 Africa/Nairobi
+Persistent=true
+
+[Install]
+WantedBy=timers.target

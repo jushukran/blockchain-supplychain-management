@@ -129,6 +129,16 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
         res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: batch.producer });
     });
 
+    // For the server's own watchdog. Says only whether things work.
+    app.get('/api/health', limitByIp(60, 60000), async (req, res) => {
+        try {
+            await ledger.chainInfo(ledger.publicUser());
+        } catch (error) {
+            console.error('Health check: the ledger did not answer:', error);
+            return res.status(503).json({ ledger: false });
+        }
+        return res.json({ ledger: true, fingerprint: !anchors.problem() });
+    });
     app.get('/api/fingerprints', limitByIp(60, 60000), (req, res) => res.json(anchors.published()));
     app.get('/api/fingerprints/:day/:part', limitByIp(60, 60000), (req, res) => {
         const { day, part } = req.params;

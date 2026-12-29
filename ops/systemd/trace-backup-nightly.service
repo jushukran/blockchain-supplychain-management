@@ -1,0 +1,7 @@
+[Unit]
+Description=Trace nightly backup, after the daily fingerprint
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/trace/ops/backup.sh full
