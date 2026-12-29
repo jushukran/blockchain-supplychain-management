@@ -61,7 +61,9 @@ handle($('open-file'), $('open-status'), async (fields) => {
     img.src = `data:image/svg+xml,${encodeURIComponent(await QRCode.toString(row.url, { type: 'svg', margin: 1 }))}`;
     const caption = document.createElement('figcaption');
     const code = Object.assign(document.createElement('code'), { textContent: row.code });
-    caption.append(`Bottle ${row.serial}`, document.createElement('br'), code);
+    caption.append(`Bottle ${row.serial}`, document.createElement('br'));
+    if (row.number) caption.append(`No. ${row.number}`, document.createElement('br'));
+    caption.append(code);
     const figure = document.createElement('figure');
     figure.append(img, caption);
     return figure;

@@ -2,87 +2,18 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const os = require('node:os');
-const fs = require('node:fs');
-const path = require('node:path');
-const TraceContract = require('../../contract/lib/traceContract');
-const FakeLedger = require('../../contract/test/fakeLedger');
-const labelFile = require('../labelFile.mjs');
-const labels = require('../labels');
-const { createApp } = require('../app');
-
 const crypto = require('node:crypto');
 const { generateX25519Identity, identityToRecipient } = require('age-encryption');
-
-const PUBLIC_URL = 'http://trace.test';
-
-async function start(t, options = {}) {
-    const fake = new FakeLedger(new TraceContract());
-    const user = (name, type = 'participant') => ({ name, participant: name, type, token: `token-${name}` });
-    const users = [user('OFFICER', 'regulator'), user('DISTILLER'), user('DUKA'), { name: 'public', type: 'public', token: 'token-public' }];
-    users.push({ name: 'LINE', participant: 'DISTILLER', type: 'line', token: 'token-LINE' });
-    const who = (u) => (u.type === 'line'
-        ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.participant, 'trace.role': 'line' } } : u.type === 'participant'
-        ? { msp: 'Org2MSP', attrs: { 'trace.participant': u.name } }
-        : { msp: 'Org1MSP', attrs: { 'trace.role': u.type } });
-    const call = async (u, fn, ...args) => {
-        try {
-            return await fake.call(who(u), fn, ...args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : a)));
-        } catch (e) {
-            throw Object.assign(e, { status: 400 });
-        }
-    };
-    const ledger = {
-        query: call, submit: call,
-        publicUser: () => users[3],
-        userByToken: (token) => users.find((u) => u.type !== 'public' && u.token === token),
-    };
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-'));
-    const db = labels.open(path.join(dir, 'test.db'));
-    const server = createApp({ ledger, db, publicUrl: PUBLIC_URL, claimLimit: 100, ...options }).listen(0, '127.0.0.1');
-    await new Promise((r) => { server.once('listening', r); });
-    t.after(() => {
-        server.close();
-        db.close();
-        fs.rmSync(dir, { recursive: true });
-    });
-    const identity = await generateX25519Identity();
-    const publicKey = await identityToRecipient(identity);
-    const http = async (url, { as, body, expect = 200 } = {}) => {
-        const res = await fetch(`http://127.0.0.1:${server.address().port}/api${url}`, {
-            method: body ? 'POST' : 'GET',
-            headers: { ...(as && { Authorization: `Bearer token-${as}` }), ...(body && { 'Content-Type': 'application/json' }) },
-            body: body && JSON.stringify(body),
-        });
-        const data = res.headers.get('content-type').includes('json') ? await res.json() : new Uint8Array(await res.arrayBuffer());
-        assert.equal(res.status, expect, `${url}: ${res.headers.get('content-type').includes('json') ? JSON.stringify(data) : 'file'}`);
-        return data;
-    };
-    for (const [id, kind] of [['DISTILLER', 'MANUFACTURER'], ['DUKA', 'RETAILER'], ['CHAPA', 'PRINTER']]) {
-        await http('/participants', { as: 'OFFICER', expect: 201, body: { id, kind, name: `${id} Ltd`, county: 'Nakuru', mspId: 'Org2MSP', licence: 'SECRET-LICENCE', licenceExpires: '2030-01-01', publicKey: kind === 'PRINTER' ? publicKey : undefined } });
-    }
-    const print = async (id = 'GIN1') => ({ labels: (await labelFile.openLabels(await http(`/batches/${id}/labels`, { as: 'DISTILLER' }), identity)).rows });
-    return { http, db, print };
-}
-
-const gin = (id = 'GIN1') => ({
-    id, category: 'ALCOHOL', unit: 'BOTTLE', quantity: 5, unitVolumeMl: 750, abv: 4000, product: 'Gin', origin: 'Nakuru', producedOn: '2026-12-01', printer: 'CHAPA',
-});
-const activate = (s, serials, expect = 200, as = 'LINE') => s.http('/batches/GIN1/activate', { as, body: { serials }, expect });
-async function stocked(s) {
-    await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
-    await activate(s, [1, 2, 3, 4, 5]);
-    await s.http('/lots/GIN1/dispatch', { as: 'DISTILLER', body: { to: 'DUKA', quantity: 5 } });
-    await s.http('/lots/GIN1/receive', { as: 'DUKA', body: {} });
-    return s.print();
-}
+const labelFile = require('../labelFile.mjs');
+const { createLimit, phoneKey } = require('../limits');
+const { start, gin, activate, stocked } = require('./setup');
 
 test('a bottle goes from registered, to genuine once, to already opened', async (t) => {
     const s = await start(t);
     const made = await stocked(s);
     assert.equal(made.labels.length, 5);
-    assert.match(made.labels[0].code, /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/);
-    const code = { code: made.labels[1].code.toLowerCase().replace(/-/g, ' ') };
+    assert.match(made.labels[0].code, /^\d{3}( \d{3}){5}$/);
+    const code = { code: made.labels[1].code.replace(/ /g, '-') };
     assert.equal((await s.http('/check/GIN1/2')).verdict.level, 'info');
     assert.equal((await s.http('/check/GIN1/2/claim', { body: { code: made.labels[2].code } })).verdict.title, 'This code does not match');
     assert.equal((await s.http('/check/GIN1/2/claim', { body: code })).verdict.level, 'ok');
@@ -128,7 +59,7 @@ test('scratch codes are not stored, and a failed duplicate batch keeps the real 
     assert.equal((await s.http('/check/GIN1/4/claim', { body: { code: made.labels[3].code } })).verdict.level, 'ok');
     const dump = JSON.stringify(['label_trees', 'label_files', 'scans', 'reports'].flatMap((x) => s.db.prepare(`SELECT * FROM ${x}`).all())
         .flatMap((row) => Object.values(row)).map((x) => (x instanceof Uint8Array ? Buffer.from(x).toString('latin1') : x)));
-    for (const l of made.labels) assert.equal(dump.includes(l.code) || dump.includes(l.code.replace(/-/g, '')), false);
+    for (const l of made.labels) assert.equal(dump.includes(l.code) || dump.includes(l.code.replace(/ /g, '')), false);
 });
 
 test('the public check hides licence numbers, and private routes need a token', async (t) => {
@@ -224,4 +155,49 @@ test('a printer key opens only with its passphrase', async () => {
     await assert.rejects(labelFile.unlockKey(keyFile, 'wrong horse battery'));
     const identity = await labelFile.unlockKey(keyFile, 'correct horse battery');
     assert.equal(await identityToRecipient(identity), publicKey);
+});
+
+test('every verdict comes in English and Swahili', async (t) => {
+    const s = await start(t);
+    await s.http('/batches', { as: 'DISTILLER', body: gin(), expect: 201 });
+    const { labels: rows } = await s.print();
+    await activate(s, [1, 2, 3, 4]);
+    const scan = (n) => s.http(`/check/GIN1/${n}`);
+    const claim = (n, code = rows[n - 1].code) => s.http(`/check/GIN1/${n}/claim`, { body: { code } });
+    const titles = ({ verdict: v }) => [v.title, v.sw.title];
+    const early = await claim(1);
+    assert.match(early.verdict.detail, /^The code is real, but: No shop/);
+    assert.match(early.verdict.sw.detail, /^Msimbo ni wa kweli, lakini: Hakuna duka/);
+    await s.http('/batches/GIN1/finish', { as: 'LINE', body: {} });
+    await s.http('/lots/GIN1/dispatch', { as: 'DISTILLER', body: { to: 'DUKA', quantity: 4 } });
+    await s.http('/lots/GIN1/receive', { as: 'DUKA', body: {} });
+    assert.match((await scan(2)).verdict.sw.detail, /DUKA Ltd, Nakuru/);
+    assert.deepEqual(titles(await claim(2, 'WRONG')), ['This code does not match', 'Msimbo huu haulingani']);
+    assert.deepEqual(titles(await claim(2)), ['Genuine', 'Halisi']);
+    assert.deepEqual(titles(await claim(2)), ['This bottle was already opened', 'Chupa hii tayari ilifunguliwa']);
+    assert.deepEqual(titles(await claim(5)), ['This label was never activated', 'Lebo hii haijawahi kuidhinishwa']);
+    const missing = await s.http('/check/FAKE1/1', { expect: 404 });
+    assert.deepEqual([missing.error, missing.sw], ['This code is not on the register', 'Msimbo huu haupo kwenye rejista']);
+    await s.http('/batches/GIN1/recall', { as: 'OFFICER', body: { reason: 'Methanol' } });
+    const recalled = await claim(3);
+    assert.deepEqual(titles(recalled), ['Recalled. Do not drink or eat this', 'Imeondolewa sokoni. Usiinywe wala kuila']);
+    assert.match(recalled.verdict.sw.detail, /Methanol/);
+});
+
+test('a wrong code says nothing about the bottle', async (t) => {
+    const s = await start(t);
+    await stocked(s);
+    assert.deepEqual(Object.keys(await s.http('/check/GIN1/1/claim', { body: { code: 'WRONG' } })).sort(), ['canClaim', 'verdict']);
+});
+
+test('phone limits count each number once however it is written, without keeping it', () => {
+    const limit = createLimit(2, 60000);
+    const same = ['+254700000001', '0700000001', '254 700 000 001'].map(phoneKey);
+    assert.equal(new Set(same).size, 1);
+    assert.match(same[0], /^[0-9a-f]{64}$/);
+    limit(same[0]);
+    limit(same[1]);
+    assert.throws(() => limit(same[2]), { status: 429 });
+    limit(phoneKey('+254700000002'));
+    assert.equal(phoneKey(undefined), phoneKey(''));
 });

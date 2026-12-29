@@ -2,12 +2,14 @@
 // The format is standard age, so the age command-line tool can open the files too.
 import { Decrypter, Encrypter, generateX25519Identity, identityToRecipient } from 'age-encryption';
 
-const HEADER = 'serial,url,scratch_code';
+const HEADER = 'serial,number,url,scratch_code';
+// Files made before bottle numbers existed must still open.
+const OLD_HEADER = 'serial,url,scratch_code';
 
 export async function seal(rows, publicKey) {
   const encrypter = new Encrypter();
   encrypter.addRecipient(publicKey);
-  return encrypter.encrypt([HEADER, ...rows.map((r) => `${r.serial},${r.url},${r.code}`)].join('\n'));
+  return encrypter.encrypt([HEADER, ...rows.map((r) => `${r.serial},${r.number},${r.url},${r.code}`)].join('\n'));
 }
 
 export async function createKey(passphrase) {
@@ -28,10 +30,11 @@ export async function openLabels(file, identity) {
   decrypter.addIdentity(identity);
   const csv = await decrypter.decrypt(file, 'text');
   const [header, ...lines] = csv.split('\n');
-  if (header !== HEADER) throw new Error('This is not a label file');
+  if (header !== HEADER && header !== OLD_HEADER) throw new Error('This is not a label file');
   const rows = lines.map((line) => {
-    const [serial, url, code] = line.split(',');
-    return { serial: Number(serial), url, code };
+    const [serial, ...rest] = line.split(',');
+    const [number, url, code] = header === HEADER ? rest : [null, ...rest];
+    return { serial: Number(serial), number, url, code };
   });
   return { csv, rows };
 }

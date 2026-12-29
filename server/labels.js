@@ -5,10 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const merkle = require('../contract/lib/merkle');
+const bottleNumber = require('./bottleNumber');
 
-// No 0, O, 1, I or L: people type these codes off a bottle.
-const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-const CODE_LENGTH = 12;
+// Digits only, so each takes one key press on a feature phone. Don't shorten it: every claim puts a neighbouring
+// bottle's hash in a ledger transaction, so a network member could work out a short code offline.
+const CODE_LENGTH = 18;
 const MAX_LABELS = 200000;
 
 function open(file) {
@@ -18,6 +19,8 @@ function open(file) {
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS label_trees (root TEXT PRIMARY KEY, leaves BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS label_files (hash TEXT PRIMARY KEY, file BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS number_blocks (
+            first INTEGER PRIMARY KEY, count INTEGER NOT NULL, batch_id TEXT NOT NULL, root TEXT NOT NULL UNIQUE);
         CREATE TABLE IF NOT EXISTS scans (
             id INTEGER PRIMARY KEY, at TEXT NOT NULL, batch_id TEXT NOT NULL, serial INTEGER NOT NULL,
             kind TEXT NOT NULL, outcome TEXT NOT NULL);
@@ -29,8 +32,9 @@ function open(file) {
     return db;
 }
 
-const newCode = () => Array.from({ length: CODE_LENGTH }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
-const formatCode = (code) => code.match(/.{4}/g).join('-');
+const newCode = () => Array.from({ length: CODE_LENGTH }, () => crypto.randomInt(10)).join('');
+const formatCode = (code) => code.match(/.{3}/g).join(' ');
+// Labels printed before the digit codes have 12 letters and digits, so letters must stay valid.
 const normaliseCode = (code) => String(code || '').toUpperCase().replace(/[\s-]/g, '');
 
 // The codes go straight into a file only the printer can open. Hashes are all that is kept in the clear.
@@ -46,6 +50,22 @@ function create(batchId, count) {
 // Keyed by root, not batch id, so a failed or competing attempt at the same batch can't replace the real labels.
 function save(db, { root, leaves }) {
     db.prepare('INSERT INTO label_trees (root, leaves) VALUES (?, ?)').run(root, Buffer.concat(leaves));
+}
+
+// One statement, so two batches made at once can't share numbers. Blocks are never freed: a printed number must
+// not come to mean another bottle, even if its batch never reached the ledger.
+function reserveNumbers(db, batchId, { root, leaves }) {
+    const row = db.prepare(`INSERT INTO number_blocks (first, count, batch_id, root)
+        SELECT next, :count, :batchId, :root FROM (SELECT COALESCE(MAX(first + count), :start) AS next FROM number_blocks)
+        WHERE next + :count - 1 <= :last RETURNING first`)
+        .get({ count: leaves.length, batchId, root, start: bottleNumber.FIRST, last: bottleNumber.LAST });
+    if (!row) throw new Error('Bottle numbers have run out');
+    return leaves.map((_, i) => bottleNumber.withCheck(row.first + i));
+}
+
+function findNumber(db, n) {
+    const row = db.prepare('SELECT first, count, batch_id AS batch, root FROM number_blocks WHERE first <= ? ORDER BY first DESC LIMIT 1').get(n);
+    return row && n < row.first + row.count ? { batch: row.batch, serial: n - row.first + 1, root: row.root } : null;
 }
 
 function saveFile(db, file) {
@@ -69,4 +89,4 @@ function proof(db, root, serial) {
     return merkle.proofFor(merkle.levels(leaves), serial - 1);
 }
 
-module.exports = { open, create, save, saveFile, file, proof, formatCode, normaliseCode };
+module.exports = { CODE_LENGTH, open, create, save, reserveNumbers, findNumber, saveFile, file, proof, formatCode, normaliseCode };

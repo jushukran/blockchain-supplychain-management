@@ -3,32 +3,93 @@
 const $ = (id) => document.getElementById(id);
 const [, , batch, serial] = location.pathname.split('/');
 const base = `/api/check/${batch}/${serial}`;
+
+// REVIEW: the Swahili was not written by a native speaker. Have one check it before real use.
+const TEXT = {
+  en: {
+    pageTitle: 'Check this product', checking: 'Checking…', other: 'Kiswahili',
+    code: 'Scratch code', codeHint: 'Only scratch after you have paid. The code works once.', checkCode: 'Check code',
+    wrong: 'Something wrong?', where: 'Where did you find it?', whereHint: 'Shop name and town',
+    what: 'What looked wrong? (optional)', report: 'Report to the regulator', thanks: 'Thank you. The regulator can now see your report.',
+    product: 'Product', size: 'Size', alcohol: 'alcohol', madeBy: 'Made by', madeOn: 'Made on', batch: 'Batch', bottle: 'bottle',
+    seller: 'Should be sold at', handovers: 'Confirmed handovers',
+    unknownTitle: 'Not on the register', unknownDetail: 'No producer has registered this bottle. The label is fake or damaged.',
+    failed: 'Could not check', offline: 'Check your connection and try again.',
+  },
+  sw: {
+    pageTitle: 'Hakiki bidhaa hii', checking: 'Inahakiki…', other: 'English',
+    code: 'Msimbo wa kukwangua', codeHint: 'Kwangua baada ya kulipa tu. Msimbo hufanya kazi mara moja.', checkCode: 'Hakiki msimbo',
+    wrong: 'Kuna tatizo?', where: 'Uliipata wapi?', whereHint: 'Jina la duka na mji',
+    what: 'Ni nini hakikuwa sawa? (si lazima)', report: 'Ripoti kwa mdhibiti', thanks: 'Asante. Mdhibiti sasa anaweza kuona ripoti yako.',
+    product: 'Bidhaa', size: 'Ujazo', alcohol: 'kileo', madeBy: 'Imetengenezwa na', madeOn: 'Tarehe ya kutengenezwa', batch: 'Kundi', bottle: 'chupa',
+    seller: 'Inapaswa kuuzwa katika', handovers: 'Makabidhiano yaliyothibitishwa',
+    unknownTitle: 'Haipo kwenye rejista', unknownDetail: 'Hakuna mtengenezaji aliyesajili chupa hii. Lebo ni bandia au imeharibika.',
+    failed: 'Imeshindwa kuhakiki', offline: 'Angalia mtandao wako kisha ujaribu tena.',
+  },
+};
+
+// Browsers can refuse storage, for example in private mode. The choice then lasts until the page closes.
+function savedLanguage() {
+  try {
+    return localStorage.getItem('language');
+  } catch (error) {
+    console.warn('Could not read the saved language', error);
+    return null;
+  }
+}
+let lang = savedLanguage() || (navigator.language.startsWith('sw') ? 'sw' : 'en');
+if (!TEXT[lang]) lang = 'en';
+const t = (key) => TEXT[lang][key];
 // A plain date parses as midnight UTC, so showing it in local time can print the day before.
-const day = (date) => new Date(date).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const day = (date) => new Date(date).toLocaleDateString(`${lang}-KE`, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 async function call(url, body) {
-  const res = await fetch(url, body && {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status });
+  let res;
+  let data;
+  try {
+    res = await fetch(url, body && {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    data = await res.json();
+  } catch (error) {
+    console.error(error);
+    throw { en: TEXT.en.offline, sw: TEXT.sw.offline };
+  }
+  if (!res.ok) throw { status: res.status, en: data.error, sw: data.sw || data.error };
   return data;
 }
 
-function show(result) {
-  $('verdict').dataset.level = result.verdict.level;
-  $('title').textContent = result.verdict.title;
-  $('detail').textContent = result.verdict.detail;
-  $('claim').hidden = !result.canClaim;
-  if (!result.product) return;
+// Switching language redraws what is already here. Asking again would record another scan and turn "Genuine" into "already opened".
+const shown = { verdict: null, facts: null, claimError: null, reportResult: null };
+
+function render() {
+  document.documentElement.lang = lang;
+  document.title = t('pageTitle');
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
+  for (const el of document.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder);
+  $('language').textContent = t('other');
+  $('language').lang = lang === 'en' ? 'sw' : 'en';
+
+  const { verdict } = shown;
+  const words = verdict && (lang === 'sw' ? verdict.sw : verdict);
+  if (verdict) $('verdict').dataset.level = verdict.level;
+  $('title').textContent = words ? words.title : t('checking');
+  $('detail').textContent = words ? words.detail : '';
+  $('claim-error').textContent = shown.claimError ? shown.claimError[lang] : '';
+  $('claim-error').hidden = !shown.claimError;
+  $('report-result').textContent = shown.reportResult ? shown.reportResult[lang] : '';
+  if (shown.facts) renderFacts(shown.facts);
+}
+
+function renderFacts(result) {
   const facts = [
-    ['Product', result.product],
-    ['Size', result.unitVolumeMl && `${result.unitVolumeMl} ml${result.abv ? `, ${result.abv / 100}% alcohol` : ''}`],
-    ['Made by', `${result.producer.name}, ${result.producer.county}`],
-    ['Made on', day(result.producedOn)],
-    ['Batch', `${result.batch} · bottle ${result.serial}`],
-    ['Should be sold at', result.seller && `${result.seller.name}, ${result.seller.county}`],
-    ['Confirmed handovers', String(result.journey.filter((s) => s.action === 'RECEIVED').length)],
+    [t('product'), result.product],
+    [t('size'), result.unitVolumeMl && `${result.unitVolumeMl} ml${result.abv ? `, ${result.abv / 100}% ${t('alcohol')}` : ''}`],
+    [t('madeBy'), `${result.producer.name}, ${result.producer.county}`],
+    [t('madeOn'), day(result.producedOn)],
+    [t('batch'), `${result.batch} · ${t('bottle')} ${result.serial}`],
+    [t('seller'), result.seller && `${result.seller.name}, ${result.seller.county}`],
+    [t('handovers'), String(result.journey.filter((s) => s.action === 'RECEIVED').length)],
   ].filter(([, value]) => value);
   $('facts-list').replaceChildren(...facts.flatMap(([name, value]) => {
     const dt = document.createElement('dt');
@@ -39,6 +100,23 @@ function show(result) {
   }));
   $('facts').hidden = false;
 }
+
+function show(result) {
+  shown.verdict = result.verdict;
+  if (result.product) shown.facts = result;
+  $('claim').hidden = !result.canClaim;
+  render();
+}
+
+$('language').addEventListener('click', () => {
+  lang = lang === 'en' ? 'sw' : 'en';
+  try {
+    localStorage.setItem('language', lang);
+  } catch (error) {
+    console.warn('Could not save the language', error);
+  }
+  render();
+});
 
 async function submit(form, work) {
   const button = form.querySelector('button');
@@ -52,14 +130,15 @@ async function submit(form, work) {
 
 $('claim').addEventListener('submit', (event) => {
   event.preventDefault();
-  $('claim-error').hidden = true;
+  shown.claimError = null;
+  render();
   submit(event.target, async () => {
     try {
       show(await call(`${base}/claim`, { code: $('code').value }));
       scrollTo(0, 0);
     } catch (error) {
-      $('claim-error').textContent = error.message;
-      $('claim-error').hidden = false;
+      shown.claimError = error;
+      render();
     }
   });
 });
@@ -70,16 +149,21 @@ $('report').addEventListener('submit', (event) => {
     try {
       await call(`${base}/report`, Object.fromEntries(new FormData(event.target)));
       event.target.reset();
-      $('report-result').textContent = 'Thank you. The regulator can now see your report.';
+      shown.reportResult = { en: TEXT.en.thanks, sw: TEXT.sw.thanks };
     } catch (error) {
-      $('report-result').textContent = error.message;
+      shown.reportResult = error;
     }
+    render();
   });
 });
 
+const inBoth = (level, title, detail) => ({
+  level, title: TEXT.en[title], detail: detail.en, sw: { title: TEXT.sw[title], detail: detail.sw },
+});
+render();
 call(base).then(show, (error) => show({
   canClaim: false,
   verdict: error.status === 404
-    ? { level: 'danger', title: 'Not on the register', detail: 'No producer has registered this bottle. The label is fake or damaged.' }
-    : { level: 'warn', title: 'Could not check', detail: error.message || 'Check your connection and try again.' },
+    ? inBoth('danger', 'unknownTitle', { en: TEXT.en.unknownDetail, sw: TEXT.sw.unknownDetail })
+    : inBoth('warn', 'failed', error),
 }));

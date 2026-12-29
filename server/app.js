@@ -4,9 +4,13 @@ const path = require('node:path');
 const esbuild = require('esbuild');
 const express = require('express');
 const ranges = require('../contract/lib/ranges');
+const bottleNumber = require('./bottleNumber');
 const labelFile = require('./labelFile.mjs');
 const labels = require('./labels');
-const verdict = require('./verdict');
+const { createChecks } = require('./check');
+const { limitByIp } = require('./limits');
+const { ERRORS, publicError } = require('./messages');
+const { phoneRoutes } = require('./phone');
 
 const MAX_SCANS = 5000;
 const UNIT_PATH = /^[A-Z0-9][A-Z0-9-]{1,47}$/;
@@ -15,20 +19,11 @@ function httpError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
-function limiter(max, windowMs) {
-    const hits = new Map();
-    return (req, res, next) => {
-        const now = Date.now();
-        if (hits.size > 10000) for (const [k, h] of hits) if (h.reset < now) hits.delete(k);
-        const hit = hits.get(req.ip);
-        if (!hit || hit.reset < now) hits.set(req.ip, { n: 1, reset: now + windowMs });
-        else if (++hit.n > max) return next(httpError(429, 'Too many tries. Wait a minute and try again.'));
-        return next();
-    };
-}
-
-function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
+function createApp({ ledger, db, publicUrl, claimLimit = 10, gateway = null }) {
     const app = express();
+    if (gateway?.trustProxy) app.set('trust proxy', gateway.trustProxy);
+    const checks = createChecks({ ledger, db });
+    const { consumer } = checks;
     app.disable('x-powered-by');
     app.use((req, res, next) => {
         res.set({
@@ -57,26 +52,17 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
 
     const unitOf = (req) => {
         const serial = Number(req.params.serial);
-        if (!UNIT_PATH.test(req.params.batch) || !Number.isInteger(serial) || serial < 1) throw httpError(404, 'This code is not on the register');
+        if (!UNIT_PATH.test(req.params.batch) || !Number.isInteger(serial) || serial < 1) throw publicError(404, 'unknown');
         return { batch: req.params.batch, serial };
     };
-    const consumer = () => ledger.publicUser() || (() => { throw httpError(503, 'Checking is not available right now'); })();
-    const record = (kind, { batch, serial }, outcome) => db
-        .prepare('INSERT INTO scans (at, batch_id, serial, kind, outcome) VALUES (?, ?, ?, ?, ?)')
-        .run(new Date().toISOString(), batch, serial, kind, outcome);
-
-    async function readUnit(unit) {
-        try {
-            return await ledger.query(consumer(), 'checkUnit', unit.batch, unit.serial);
-        } catch (e) {
-            if (/does not exist|has only|no numbered/.test(e.message)) throw httpError(404, 'This code is not on the register');
-            throw e;
-        }
-    }
 
     // Buyers see where a bottle has been, not licence numbers or the sizes of other people's orders.
-    const publicView = (unit, result) => ({
-        verdict: result,
+    const publicView = ({ unit, verdict, canClaim }) => ({
+        verdict,
+        canClaim,
+        ...(unit && facts(unit)),
+    });
+    const facts = (unit) => ({
         product: unit.batch.product,
         batch: unit.batch.id,
         serial: unit.serial,
@@ -87,62 +73,35 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         unitVolumeMl: unit.batch.unitVolumeMl,
         seller: unit.onSale ? { name: unit.holder.name, county: unit.holder.county } : null,
         journey: unit.lot.trail.filter((s) => ['PRODUCED', 'RECEIVED'].includes(s.action)).map((s) => ({ action: s.action, at: s.at })),
-        canClaim: unit.activated && !unit.claim,
     });
 
-    app.get('/api/check/:batch/:serial', limiter(60, 60000), async (req, res) => {
-        const id = unitOf(req);
-        const unit = await readUnit(id).catch((e) => {
-            if (e.status === 404) record('SCAN', id, 'unknown');
-            throw e;
-        });
-        const result = verdict.forScan(unit);
-        record('SCAN', id, result.reason || result.level);
-        res.json(publicView(unit, result));
+    app.get('/api/check/:batch/:serial', limitByIp(60, 60000), async (req, res) => {
+        res.json(publicView(await checks.scan(unitOf(req))));
     });
 
-    app.post('/api/check/:batch/:serial/claim', limiter(claimLimit, 60000), async (req, res) => {
-        const id = unitOf(req);
-        const unit = await readUnit(id);
-        const proof = labels.proof(db, unit.batch.merkleRoot, id.serial);
-        if (!proof) throw httpError(503, 'The label records for this batch are missing, so the code can\'t be checked');
-        let outcome;
-        try {
-            outcome = await ledger.submit(consumer(), 'claimUnit', id.batch, id.serial, labels.normaliseCode(req.body.code), proof);
-        } catch (e) {
-            if (/LABEL_INACTIVE/.test(e.message)) {
-                const result = verdict.forScan({ ...unit, activated: false });
-                record('CLAIM', id, 'inactive');
-                res.json(publicView({ ...unit, activated: false }, result));
-                return;
-            }
-            if (!/CODE_MISMATCH|Scratch code/.test(e.message)) throw e;
-            record('CLAIM', id, 'mismatch');
-            res.json({ verdict: { level: 'danger', title: 'This code does not match', detail: 'Check your typing. If it is right, the label is fake.' }, canClaim: true });
-            return;
-        }
-        const result = verdict.forClaim({ ...unit, claim: outcome.claim }, outcome.first);
-        record('CLAIM', id, outcome.first ? result.level : 'duplicate');
-        res.json({ ...publicView(unit, result), canClaim: false });
+    app.post('/api/check/:batch/:serial/claim', limitByIp(claimLimit, 60000), async (req, res) => {
+        res.json(publicView(await checks.claim(unitOf(req), req.body.code)));
     });
 
-    app.post('/api/check/:batch/:serial/report', limiter(5, 60000), (req, res) => {
+    app.post('/api/check/:batch/:serial/report', limitByIp(5, 60000), (req, res) => {
         const { batch, serial } = unitOf(req);
         const place = String(req.body.place || '').trim().slice(0, 200);
-        if (!place) throw httpError(400, 'Say where you found it');
+        if (!place) throw publicError(400, 'noPlace');
         db.prepare('INSERT INTO reports (at, batch_id, serial, place, note) VALUES (?, ?, ?, ?, ?)')
             .run(new Date().toISOString(), batch, serial, place, String(req.body.note || '').trim().slice(0, 500));
         res.status(201).json({ ok: true });
     });
 
     // Asked by fingerprint, so only someone holding the file learns what the batch is.
-    app.get('/api/label-file/:hash', limiter(30, 60000), async (req, res) => {
+    app.get('/api/label-file/:hash', limitByIp(30, 60000), async (req, res) => {
         const batch = (await ledger.query(consumer(), 'listBatches')).find((b) => b.labelFile === req.params.hash);
         if (!batch) throw httpError(404, 'Do not print this. It is not a label file recorded on the ledger');
         if (batch.status === 'RECALLED') throw httpError(409, `Do not print this. Batch ${batch.id} is recalled`);
         const producer = (await ledger.query(consumer(), 'listParticipants')).find((p) => p.id === batch.producer);
         res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: producer.name });
     });
+
+    if (gateway) app.use('/gateway', phoneRoutes({ checks, ...gateway }));
 
     // ---- Trade and regulator ----
 
@@ -195,8 +154,10 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
         const printer = (await ledger.query(req.user, 'listParticipants')).find((p) => p.id === batch.printer && p.publicKey);
         if (!printer) throw httpError(400, 'Choose a licensed label printer');
         const made = labels.create(batch.id, batch.quantity);
-        const sealed = await labelFile.seal(made.codes.map((code, i) => (
-            { serial: i + 1, url: `${publicUrl}/v/${batch.id}/${i + 1}`, code: labels.formatCode(code) })), printer.publicKey);
+        const numbers = labels.reserveNumbers(db, batch.id, made);
+        const sealed = await labelFile.seal(made.codes.map((code, i) => ({
+            serial: i + 1, number: bottleNumber.format(numbers[i]), url: `${publicUrl}/v/${batch.id}/${i + 1}`, code: labels.formatCode(code),
+        })), printer.publicKey);
         // Hashes are stored before the ledger write: a batch on the ledger without them could never be checked.
         labels.save(db, made);
         const hash = labels.saveFile(db, sealed);
@@ -255,7 +216,8 @@ function createApp({ ledger, db, publicUrl, claimLimit = 10 }) {
     app.use((error, req, res, next) => {
         const status = error.status || 500;
         if (status >= 500) console.error(`${req.method} ${req.path}:`, error);
-        res.status(status).json({ error: status >= 500 && !error.status ? 'The ledger could not be reached. Try again.' : error.message });
+        const { message, sw } = status >= 500 && !error.status ? { message: ERRORS.ledgerDown.en, sw: ERRORS.ledgerDown.sw } : error;
+        res.status(status).json({ error: message, sw });
     });
     return app;
 }

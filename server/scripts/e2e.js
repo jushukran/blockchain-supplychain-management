@@ -10,6 +10,8 @@ const ledger = require('../ledger');
 const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
 const { createApp } = require('../app');
+const { createSmsSender } = require('../phone');
+const { fakeSmsApi, phone } = require('./phoneSim');
 
 const run = Date.now().toString(36).toUpperCase();
 const token = (name) => ledger.users().find((u) => u.name === name).token;
@@ -18,6 +20,8 @@ const LINE = 'line-TWIGA-DISTILLERS';
 const wallet = path.join(__dirname, '..', '..', 'network', 'wallet', 'CHAPA-PRINTERS');
 let identity;
 let base;
+let smsApi;
+const GATEWAY_SECRET = crypto.randomBytes(24).toString('hex');
 let failed = 0;
 
 async function http(url, { as, body, expect = 200 } = {}) {
@@ -136,6 +140,24 @@ const flows = [
         });
     },
 
+    async function phones() {
+        const id = `PHONE-${run}`;
+        await check('a feature phone gets genuine once by USSD, then a warning by SMS in Swahili', async () => {
+            const [row] = await printed(await http('/batches', { as: D, expect: 201, body: bottles(id, 2) }));
+            await activate(id, 1, 2);
+            await move(id, D, R, 2);
+            const me = phone({ base, secret: GATEWAY_SECRET, number: '+254700000001' });
+            const session = me.dial();
+            for (const input of ['1', row.number.replace(/ /g, '')]) await session.enter(input);
+            const started = Date.now();
+            assert.match(await session.enter(row.code.replace(/ /g, '')), /^END Genuine/);
+            console.log(`     the USSD claim took ${Date.now() - started} ms`);
+            assert.match(await session.repeat(), /^END Genuine/);
+            assert.equal((await me.sms(`SW ${row.number} ${row.code}`)).status, 200);
+            assert.match(smsApi.state.sent[0].message, /^Chupa hii tayari ilifunguliwa/);
+        });
+    },
+
     async function produce() {
         const cherry = `CHERRY-${run}`;
         const beans = `BEANS-${run}`;
@@ -161,7 +183,9 @@ async function main() {
     identity = await labelFile.unlockKey(fs.readFileSync(path.join(wallet, 'printer-key.age')), fs.readFileSync(path.join(wallet, 'passphrase.txt'), 'utf8'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-e2e-'));
     const db = labels.open(path.join(dir, 'e2e.db'));
-    const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000 }).listen(0, '127.0.0.1');
+    smsApi = await fakeSmsApi();
+    const gateway = { secret: GATEWAY_SECRET, sendSms: createSmsSender({ url: smsApi.url, username: 'sandbox', apiKey: 'none' }) };
+    const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     base = `http://127.0.0.1:${server.address().port}`;
     await Promise.all(flows.map((flow) => flow()));

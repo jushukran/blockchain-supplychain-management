@@ -30,7 +30,7 @@ bad ingredient. **Offer this alongside the stamp, and record the stamp range on 
 
 ## Cryptography, cheapest first
 
-1. **Merkle tree of scratch codes (built).** Each label has a random 12-character code, about 59 bits. The
+1. **Merkle tree of scratch codes (built).** Each label has a random 18-digit code, about 60 bits. The
    batch puts one 32-byte root on the ledger, whether it has 10 bottles or 200,000. Checking a code reveals
    nothing about the others, and the server keeps only hashes, so a stolen database can't print labels.
 2. **Activation on the bottling line (built).** Labels stay dead until a scanner sees them on a filled bottle,
@@ -91,7 +91,7 @@ adds cost and no trust.
   fault-tolerant ordering, which tolerates one dishonest member out of four.
 - **Storage:** keep facts and hashes on the ledger. Keep photos, lab reports and personal data outside, with
   their hash on the ledger.
-- **Backups:** the label hashes live only on the server. If they are lost, codes for those bottles can't be
+- **Backups:** the label hashes and bottle numbers live only on the server. If they are lost, those bottles can't be
   checked. Each manufacturer should hold a copy.
 
 ## Order of work
@@ -99,7 +99,8 @@ adds cost and no trust.
 1. **Pilot terms.** One distiller, one distributor and about ten shops, with KRA's view on running beside the
    stamp. This decides more than any code.
 2. **Cap seals, and printing on the bottling line.** The largest remaining holes.
-3. **SMS or USSD checks, and Swahili.** Many buyers of the riskiest cheap spirits have no smartphone.
+3. **SMS and USSD checks, and Swahili (built, tested only against a simulator).** Many buyers of the riskiest
+   cheap spirits have no smartphone. Still needed: a gateway account, a short code, and a native speaker's review.
 4. **Real sign-in.** Access tokens are fine for a demo, not for licensed businesses.
 5. **Field app (Expo).** Scan to receive, working offline and syncing later. Reuse the app starter's
    interface kit, but let the ledger decide roles and permissions.

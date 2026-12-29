@@ -30,12 +30,13 @@ code { font: .95em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
 
 /* Buyer page */
 .verify { max-width: 480px; margin: 0 auto; padding: 16px; }
+.language { justify-self: end; align-self: flex-end; width: auto; }
 .verdict { border-radius: 14px; padding: 28px 20px; color: #fff; background: var(--info); }
 .verdict h1 { font-size: 1.75rem; line-height: 1.2; margin-bottom: 8px; }
 .verdict[data-level=ok] { background: var(--ok); }
 .verdict[data-level=warn] { background: var(--warn); }
 .verdict[data-level=danger] { background: var(--danger); }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 dt { color: var(--muted); } dd { margin: 0; font-weight: 600; text-align: right; }
 #code { font: 1.25rem ui-monospace, Menlo, monospace; letter-spacing: .06em; text-transform: uppercase; }
 

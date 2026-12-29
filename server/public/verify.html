@@ -8,24 +8,25 @@
 </head>
 <body>
   <main class="verify stack">
+    <button type="button" class="quiet language" id="language" lang="sw">Kiswahili</button>
     <section class="verdict" id="verdict" role="status" aria-live="polite">
       <h1 id="title">Checking…</h1>
       <p id="detail"></p>
     </section>
     <form class="card stack" id="claim" hidden>
-      <label>Scratch code
-        <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20" required>
+      <label><span data-t="code">Scratch code</span>
+        <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="123 456 789 012 345 678" maxlength="30" required>
       </label>
-      <p class="small muted">Only scratch after you have paid. The code works once.</p>
-      <button>Check code</button>
+      <p class="small muted" data-t="codeHint">Only scratch after you have paid. The code works once.</p>
+      <button data-t="checkCode">Check code</button>
       <p class="error" id="claim-error" role="alert" hidden></p>
     </form>
     <section class="card" id="facts" hidden><dl id="facts-list"></dl></section>
     <form class="card stack" id="report">
-      <h2>Something wrong?</h2>
-      <label>Where did you find it? <input name="place" maxlength="200" required placeholder="Shop name and town"></label>
-      <label>What looked wrong? (optional) <input name="note" maxlength="500"></label>
-      <button class="quiet">Report to the regulator</button>
+      <h2 data-t="wrong">Something wrong?</h2>
+      <label><span data-t="where">Where did you find it?</span> <input name="place" data-t-placeholder="whereHint" maxlength="200" required placeholder="Shop name and town"></label>
+      <label><span data-t="what">What looked wrong? (optional)</span> <input name="note" maxlength="500"></label>
+      <button class="quiet" data-t="report">Report to the regulator</button>
       <p id="report-result" role="status"></p>
     </form>
   </main>
