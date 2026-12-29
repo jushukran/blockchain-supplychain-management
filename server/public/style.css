@@ -30,6 +30,7 @@ button:disabled { opacity: .55; cursor: wait; }
 label.check { display: flex; gap: 8px; align-items: center; }
 :focus-visible { outline: 3px solid #b87900; outline-offset: 2px; }
 .error { color: var(--danger); font-weight: 600; }
+td code { overflow-wrap: normal; white-space: nowrap; }
 .tag { border-radius: 99px; padding: 2px 11px; font-size: .8rem; font-weight: 600; background: var(--mint); }
 .tag.ok { color: var(--ok); background: #def0e4; } .tag.warn { color: #754600; background: #fdefd0; } .tag.danger { color: var(--danger); background: #fbe3e1; }
 code { font: .95em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }

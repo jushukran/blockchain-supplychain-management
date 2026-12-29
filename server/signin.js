@@ -7,7 +7,10 @@ const { createLimit } = require('./limits');
 const QUARTER_HOUR = 15 * 60000;
 const refuse = (status, message) => Object.assign(new Error(message), { status });
 
-function createSignIn({ accounts, ledger, publicUrl }) {
+// Stands in for a wallet identity. The star keeps it from ever naming one.
+const PLATFORM = '*platform';
+
+function createSignIn({ accounts, workspaces, ledger, publicUrl, inviteLink }) {
     // Browsers only keep a __Host- cookie over HTTPS, which a laptop demo doesn't have.
     const secure = publicUrl.startsWith('https:');
     const cookie = secure ? '__Host-trace' : 'trace';
@@ -22,8 +25,12 @@ function createSignIn({ accounts, ledger, publicUrl }) {
         const token = tokenOf(req);
         const account = token && accounts.bySession(token);
         if (!account) throw refuse(401, 'Sign in to continue');
-        const identity = ledger.identity(account.identity);
-        if (!identity) throw refuse(403, 'This sign-in has no ledger certificate. Ask the regulator');
+        const identity = account.identity === PLATFORM ? { type: 'platform' } : ledger.identity(account.identity);
+        if (!identity) throw refuse(403, 'This sign-in has no ledger certificate. Ask your administrator');
+        if (identity.type !== 'platform') {
+            req.workspace = workspaces.get(identity.workspace);
+            if (req.workspace?.status !== 'ACTIVE') throw refuse(403, 'This workspace is suspended. Ask whoever runs Trace');
+        }
         req.user = identity;
         req.account = account;
         // The ledger only knows the business. This is the record of which person acted, written before they do.
@@ -63,12 +70,12 @@ function createSignIn({ accounts, ledger, publicUrl }) {
 
     // ---- Who may manage whom ----
 
-    // A business runs its own people. The regulator runs its own, and each business's administrators.
+    // A business runs its own people. The owner runs its own, the overseers, and each business's administrators.
     const manages = (req, account) => {
         const identity = ledger.identity(account.identity);
-        if (!req.account.admin || !identity) return false;
-        if (req.user.type === 'regulator') return identity.type === 'regulator' || (identity.type === 'participant' && Boolean(account.admin));
-        return req.user.type === 'participant' && identity.type !== 'regulator' && identity.participant === req.user.participant;
+        if (!req.account.admin || !identity || identity.workspace !== req.user.workspace) return false;
+        if (req.user.type === 'regulator') return ['regulator', 'overseer'].includes(identity.type) || (identity.type === 'participant' && Boolean(account.admin));
+        return req.user.type === 'participant' && ['participant', 'line'].includes(identity.type) && identity.participant === req.user.participant;
     };
     const people = express.Router();
     people.use((req, res, next) => next(req.account.admin ? undefined : refuse(403, 'Only an administrator can manage sign-ins')));
@@ -78,12 +85,12 @@ function createSignIn({ accounts, ledger, publicUrl }) {
         if (account.id === req.account.id) throw refuse(400, 'Ask another administrator to do this to your own sign-in');
         return account;
     };
-    const link = (token) => ({ link: `${publicUrl}/#invite=${token}` });
+    const link = (token) => ({ link: inviteLink(token) });
 
     people.get('/', (req, res) => {
         res.json({
-            identities: ledger.users().filter((u) => u.type !== 'public' && manages(req, { identity: u.name, admin: u.type === 'participant' }))
-                .map(({ name, participant, type }) => ({ name, participant, type })),
+            identities: ledger.identities(req.user.workspace).filter((u) => manages(req, { identity: u.key, admin: u.type === 'participant' }))
+                .map(({ key, participant, type }) => ({ key, participant, type })),
             accounts: accounts.list().filter((a) => manages(req, a)).map((a) => ({
                 id: a.id, username: a.username, name: a.name, identity: a.identity, admin: Boolean(a.admin), you: a.id === req.account.id,
                 status: a.disabled ? 'OFF' : a.password ? 'ACTIVE' : 'INVITED',
@@ -92,10 +99,10 @@ function createSignIn({ accounts, ledger, publicUrl }) {
     });
     people.post('/', (req, res) => {
         const identity = ledger.identity(String(req.body.identity ?? ''));
-        // A line sign-in sits at a shared station. The regulator adds only the people who then run a business's own list.
-        const admin = identity?.type !== 'line' && (req.body.admin === true || (req.user.type === 'regulator' && identity?.type === 'participant'));
-        if (!identity || !manages(req, { identity: identity.name, admin })) throw refuse(400, 'Choose who this person works for');
-        const id = accounts.add({ username: req.body.username, name: req.body.name, identity: identity.name, admin }, req.account.id);
+        // A line sign-in sits at a shared station and an overseer changes nothing, so neither runs a list. The owner adds only the people who then run a business's own list.
+        const admin = !['line', 'overseer'].includes(identity?.type) && (req.body.admin === true || (req.user.type === 'regulator' && identity?.type === 'participant'));
+        if (!identity || !manages(req, { identity: identity.key, admin })) throw refuse(400, 'Choose who this person works for');
+        const id = accounts.add({ username: req.body.username, name: req.body.name, identity: identity.key, admin }, req.account.id);
         res.status(201).json(link(accounts.invite(id, req.account.id)));
     });
     people.post('/:id/reset', (req, res) => res.json(link(accounts.invite(target(req).id, req.account.id))));
@@ -108,4 +115,4 @@ function createSignIn({ accounts, ledger, publicUrl }) {
     return { auth, jsonOnly, required, people };
 }
 
-module.exports = { createSignIn };
+module.exports = { PLATFORM, createSignIn };

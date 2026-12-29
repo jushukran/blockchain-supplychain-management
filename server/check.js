@@ -7,19 +7,20 @@ const { publicError } = require('./messages');
 
 // The one path every buyer check takes, whether it arrives from the web page or a phone gateway.
 function createChecks({ ledger, db }) {
-    const consumer = () => {
-        const user = ledger.publicUser();
-        if (!user) throw publicError(503, 'unavailable');
+    const consumer = (workspace) => {
+        const user = ledger.publicUser(workspace);
+        if (!user) throw workspace ? publicError(404, 'unknown') : publicError(503, 'unavailable');
         return user;
     };
-    const record = (kind, { batch, serial }, outcome) => db
-        .prepare('INSERT INTO scans (at, batch_id, serial, kind, outcome) VALUES (?, ?, ?, ?, ?)')
-        .run(new Date().toISOString(), batch, serial, kind, outcome);
+    const record = (kind, { workspace, batch, serial }, outcome) => db
+        .prepare('INSERT INTO scans (at, workspace, batch_id, serial, kind, outcome) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(new Date().toISOString(), workspace, batch, serial, kind, outcome);
 
     async function readUnit(kind, id) {
+        const user = consumer(id.workspace);
         let unit;
         try {
-            unit = await ledger.query(consumer(), 'checkUnit', id.batch, id.serial);
+            unit = await ledger.query(user, 'checkUnit', id.batch, id.serial);
         } catch (e) {
             if (!/does not exist|has only|no numbered/.test(e.message)) throw e;
             record(kind, id, 'unknown');
@@ -39,7 +40,6 @@ function createChecks({ ledger, db }) {
         if (n === null) throw publicError(400, 'badNumber');
         const id = labels.findNumber(db, n);
         if (id) return id;
-        record('SCAN', { batch: `No. ${number}`, serial: 0 }, 'unknown');
         throw publicError(404, 'unknown');
     }
 
@@ -57,7 +57,7 @@ function createChecks({ ledger, db }) {
         if (!proof) throw publicError(503, 'noLabels');
         let outcome;
         try {
-            outcome = await ledger.submit(consumer(), 'claimUnit', id.batch, id.serial, labels.normaliseCode(code), proof);
+            outcome = await ledger.submit(consumer(id.workspace), 'claimUnit', id.batch, id.serial, labels.normaliseCode(code), proof);
         } catch (e) {
             if (/LABEL_INACTIVE/.test(e.message)) {
                 record('CLAIM', id, 'inactive');
@@ -72,7 +72,7 @@ function createChecks({ ledger, db }) {
         return { unit, verdict: result, canClaim: false };
     }
 
-    return { consumer, find, scan, claim };
+    return { find, scan, claim };
 }
 
 module.exports = { createChecks };

@@ -79,7 +79,10 @@ test('each administrator manages only their own people', async (t) => {
     await invite('OFFICER', { username: 'owner', identity: 'DISTILLER' });
     const names = async (as) => (await s.http('/accounts', { as })).accounts.map((a) => [a.username, a.admin]);
     assert.deepEqual(await names('DISTILLER'), [['clerk', false], ['distiller-boss', true], ['owner', true], ['line-boss', false], ['packer', false]]);
-    assert.deepEqual(await names('OFFICER'), [['distiller-boss', true], ['owner', true], ['duka-boss', true], ['officer-boss', true]]);
+    assert.deepEqual(await names('OFFICER'), [['distiller-boss', true], ['owner', true], ['duka-boss', true], ['officer-boss', true], ['overseer-boss', false]]);
+    await invite('OFFICER', { username: 'auditor', identity: 'overseer', admin: true });
+    assert.equal(s.accounts.list().find((a) => a.username === 'auditor').admin, 0);
+    s.db.prepare("DELETE FROM accounts WHERE username = 'auditor'").run();
     await s.http('/accounts', { as: 'LINE', expect: 403 });
     const clerk = s.accounts.list().find((a) => a.username === 'clerk').id;
     const cookie = `trace=${await s.accounts.accept(s.accounts.invite(clerk), PASSWORD)}`;

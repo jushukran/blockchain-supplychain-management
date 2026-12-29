@@ -25,8 +25,8 @@ function clientFor(org) {
 }
 
 function networkFor(user) {
-    if (!networks.has(user.name)) {
-        const dir = path.join(WALLET, user.name);
+    if (!networks.has(user.key)) {
+        const dir = path.join(folder(user.workspace), user.name);
         const gateway = connect({
             client: clientFor(user.org),
             identity: { mspId: user.mspId, credentials: fs.readFileSync(path.join(dir, 'cert.pem')) },
@@ -37,9 +37,9 @@ function networkFor(user) {
             submitOptions: () => ({ deadline: Date.now() + 5000 }),
             commitStatusOptions: () => ({ deadline: Date.now() + 30000 }),
         });
-        networks.set(user.name, gateway.getNetwork('trace'));
+        networks.set(user.key, gateway.getNetwork('trace'));
     }
-    return networks.get(user.name);
+    return networks.get(user.key);
 }
 
 const decode = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'));
@@ -86,22 +86,31 @@ async function block(user, number) {
 }
 const chainInfo = async (user) => blocks.readInfo(await system(user, 'GetChainInfo'));
 
-// Re-read on every call so a newly enrolled user works without a restart.
-function users() {
-    if (!fs.existsSync(WALLET)) return [];
-    return fs.readdirSync(WALLET)
-        .map((name) => path.join(WALLET, name, 'identity.json'))
-        .filter((file) => fs.existsSync(file))
-        .map((file) => JSON.parse(fs.readFileSync(file, 'utf8')))
-        // Identities enrolled before bottling-line logins existed have no participant field.
-        .map((u) => ({ ...u, participant: u.participant ?? (u.type === 'participant' ? u.name : '') }));
+// An identity's key is WORKSPACE/name, or just its name in the original workspace. Read from disk each time, so a newly
+// enrolled one works without a restart.
+const KEY = /^(?:([A-Z0-9][A-Z0-9-]*)\/)?([A-Za-z0-9-]+)$/;
+const folder = (workspace) => (workspace ? path.join(WALLET, 'workspaces', workspace) : WALLET);
+function read(key) {
+    const [, workspace = '', name] = KEY.exec(key) || [];
+    const file = name && path.join(folder(workspace), name, 'identity.json');
+    if (!file || !fs.existsSync(file)) return null;
+    const u = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Identities enrolled before packing-line logins existed have no participant field.
+    return { ...u, key, workspace, participant: u.participant ?? (u.type === 'participant' ? u.name : '') };
 }
 
-const identity = (name) => users().find((u) => u.type !== 'public' && u.name === name);
-const publicUser = () => users().find((u) => u.type === 'public');
+const publicUser = (workspace = '') => read(workspace ? `${workspace}/public` : 'public');
+function identity(key) {
+    const found = read(String(key));
+    return found && found.type !== 'public' ? found : null;
+}
+function identities(workspace = '') {
+    if (!fs.existsSync(folder(workspace))) return [];
+    return fs.readdirSync(folder(workspace)).map((name) => identity(workspace ? `${workspace}/${name}` : name)).filter(Boolean);
+}
 
 module.exports = {
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
-    block, chainInfo, users, identity, publicUser,
+    block, chainInfo, identities, identity, publicUser,
 };

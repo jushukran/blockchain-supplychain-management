@@ -12,15 +12,17 @@ const make = (Type, fields) => {
     for (const [name, value] of Object.entries(fields)) m[`set${name}`](value);
     return m;
 };
-function envelope(args) {
-    const signer = make(msp.SerializedIdentity, { Mspid: 'Org1MSP' }).serializeBinary();
+function envelope(args, workspace) {
+    // The CA writes attributes into the certificate as this JSON. Only that part of a certificate is needed here.
+    const cert = `-----BEGIN CERTIFICATE-----\n${Buffer.from(`\u0004\u0001{"attrs":{"trace.role":"regulator"${workspace ? `,"trace.workspace":"${workspace}"` : ''}}}\u0000`).toString('base64')}\n-----END CERTIFICATE-----\n`;
+    const signer = make(msp.SerializedIdentity, { Mspid: 'Org1MSP', IdBytes: Buffer.from(cert) }).serializeBinary();
     const spec = make(peer.ChaincodeSpec, { ChaincodeId: make(peer.ChaincodeID, { Name: 'trace' }), Input: make(peer.ChaincodeInput, { ArgsList: args.map((a) => Buffer.from(a)) }) });
     const input = make(peer.ChaincodeInvocationSpec, { ChaincodeSpec: spec }).serializeBinary();
     const body = make(peer.ChaincodeActionPayload, {
         ChaincodeProposalPayload: make(peer.ChaincodeProposalPayload, { Input: input }).serializeBinary(),
         Action: make(peer.ChaincodeEndorsedAction, { EndorsementsList: [make(peer.Endorsement, { Endorser: signer })] }),
     }).serializeBinary();
-    const header = make(common.Header, { ChannelHeader: make(common.ChannelHeader, { Type: common.HeaderType.ENDORSER_TRANSACTION, TxId: 'tx1' }).serializeBinary() });
+    const header = make(common.Header, { ChannelHeader: make(common.ChannelHeader, { Type: common.HeaderType.ENDORSER_TRANSACTION, TxId: 'tx1' }).serializeBinary(), SignatureHeader: make(common.SignatureHeader, { Creator: signer }).serializeBinary() });
     const data = make(peer.Transaction, { ActionsList: [make(peer.TransactionAction, { Payload: body })] }).serializeBinary();
     return make(common.Envelope, { Payload: make(common.Payload, { Header: header, Data: data }).serializeBinary() }).serializeBinary();
 }
@@ -39,6 +41,8 @@ test('a block shows what was done, never the scratch code or licence inside it',
     assert.deepEqual(block.transactions.map((x) => [x.action, x.subject, x.valid, x.signedBy]), [['claimUnit', 'GIN1', true, ['Org1MSP']], ['registerParticipant', 'DUKA', false, ['Org1MSP']]]);
     assert.equal(/206488731949116952|SECRET/.test(JSON.stringify(block)), false);
     assert.equal(block.contentsMatch, true);
+    const mixed = readBlock(rawBlock([envelope(['claimUnit', 'GIN1'], 'ACME'), envelope(['claimUnit', 'GIN1'])], [0, 0]));
+    assert.deepEqual(mixed.transactions.map((x) => x.workspace), ['ACME', '']);
     assert.equal(readBlock(rawBlock([envelope(['claimUnit', 'GIN1'])], [0], Buffer.alloc(32))).contentsMatch, false);
 });
 

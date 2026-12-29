@@ -16,8 +16,8 @@ const VERDICTS = {
         sw: ['{Item.sw} hii tayari ilifunguliwa', 'Msimbo wake wa siri ulitumika tarehe {date}. Ikiwa yako ilikuwa imefungwa, huenda imejazwa tena au ni nakala.'],
     },
     suspended: {
-        en: ['A business that handled this is suspended', 'Do not buy it until the regulator clears it.'],
-        sw: ['Biashara iliyoshughulikia bidhaa hii imesimamishwa', 'Usinunue hadi mdhibiti atakapoiruhusu.'],
+        en: ['A business that handled this is suspended', 'Do not buy it until this is cleared.'],
+        sw: ['Biashara iliyoshughulikia bidhaa hii imesimamishwa', 'Usinunue hadi itakaporuhusiwa.'],
     },
     notOnSale: {
         en: ['This {item.en} should not be on sale yet', 'No shop has confirmed receiving it.'],

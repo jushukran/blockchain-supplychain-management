@@ -16,12 +16,15 @@ test('distances are right north, south, east and west', () => {
     assert.ok(Math.abs(metresBetween({ lat: 0, lng: 179.5 }, { lat: 0, lng: -179.5 }) - 111195) < 50);
 });
 
-test('a name and exact pin reach only the owner and the regulator, and never the ledger', async (t) => {
+test('a name and exact pin reach only its owner and those who see everything, and never the ledger', async (t) => {
     const s = await start(t);
     const place = await add(s, 'DISTILLER');
     await s.http('/batches', { as: 'DISTILLER', expect: 201, body: { ...gin(), place: place.id } });
+    await s.http('/trace/GIN1', { as: 'DUKA', expect: 400 });
+    await activate(s, [1, 2]);
+    await s.http('/lots/GIN1/dispatch', { as: 'DISTILLER', body: { to: 'DUKA', quantity: 2 } });
     const seen = async (as) => (await s.http('/trace/GIN1', { as })).journey.places[0];
-    assert.deepEqual([(await seen('DISTILLER')).name, (await seen('OFFICER')).lat], ['Home yard', NYERI.lat]);
+    assert.deepEqual([(await seen('DISTILLER')).name, (await seen('OFFICER')).lat, (await seen('overseer')).name], ['Home yard', NYERI.lat, 'Home yard']);
     const other = await seen('DUKA');
     assert.deepEqual([other.lat, other.lng, other.name, other.exact, other.area], [-0.4, 37, undefined, false, 'Nyeri, Kenya']);
     assert.deepEqual(await s.http('/places', { as: 'DUKA' }), []);

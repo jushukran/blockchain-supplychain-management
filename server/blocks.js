@@ -22,6 +22,14 @@ function subjectOf(args) {
     return String(JSON.parse(first).id ?? '');
 }
 
+// The certificate that signed carries its workspace as JSON in an extension that Fabric's CA adds.
+function workspaceOf(header) {
+    const creator = msp.SerializedIdentity.deserializeBinary(common.SignatureHeader.deserializeBinary(header).getCreator_asU8());
+    const der = Buffer.from(Buffer.from(creator.getIdBytes_asU8()).toString('utf8').replace(/-----[^-]+-----|\s/g, ''), 'base64').toString('latin1');
+    const found = /\{"attrs":\{[^{}]*\}\}/.exec(der);
+    return (found && JSON.parse(found[0]).attrs['trace.workspace']) || '';
+}
+
 // Only the action, its record id and who signed leave here. The other arguments include used scratch codes and licence numbers.
 function readTransaction(envelope, code) {
     const payload = common.Payload.deserializeBinary(common.Envelope.deserializeBinary(envelope).getPayload_asU8());
@@ -35,7 +43,7 @@ function readTransaction(envelope, code) {
     tx.signedBy = body.getAction().getEndorsementsList().map((e) => msp.SerializedIdentity.deserializeBinary(e.getEndorser_asU8()).getMspid()).sort();
     if (spec.getChaincodeId().getName() !== 'trace') return { ...tx, action: 'contractSetup' };
     const [name, ...args] = spec.getInput().getArgsList_asU8().map((a) => Buffer.from(a).toString('utf8'));
-    return { ...tx, action: name, subject: subjectOf(args) };
+    return { ...tx, action: name, subject: subjectOf(args), workspace: workspaceOf(payload.getHeader().getSignatureHeader_asU8()) };
 }
 
 function readBlock(bytes) {

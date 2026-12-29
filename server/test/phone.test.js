@@ -177,9 +177,9 @@ test('number blocks never overlap or run past the end, and a failed batch cannot
     assert.deepEqual(blocks, [[100000000, 5], [100000005, 5], [100000010, 5]]);
     assert.match(await s.ussd('1', digits(row.number)), /Registered/);
     assert.match(await s.ussd('1', bottleNumber.withCheck(100000005)), /^END Not on the register/);
-    s.db.prepare('INSERT INTO number_blocks VALUES (999999990, 5, ?, ?)').run('X', 'x');
-    assert.throws(() => labels.reserveNumbers(s.db, 'Y', labels.create('Y', 6)), /run out/);
-    assert.equal(labels.reserveNumbers(s.db, 'Z', labels.create('Z', 5)).at(-1).slice(0, 9), '999999999');
+    s.db.prepare('INSERT INTO number_blocks (first, count, batch_id, root) VALUES (999999990, 5, ?, ?)').run('X', 'x');
+    assert.throws(() => labels.reserveNumbers(s.db, '', 'Y', labels.create('Y', 6)), /run out/);
+    assert.equal(labels.reserveNumbers(s.db, '', 'Z', labels.create('Z', 5)).at(-1).slice(0, 9), '999999999');
 });
 
 test('label files and codes from before bottle numbers still work', async () => {

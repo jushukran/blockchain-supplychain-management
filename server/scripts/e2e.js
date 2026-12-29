@@ -6,7 +6,9 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
+const { enrol } = require('../enrol');
 const ledger = require('../ledger');
+const { PLATFORM } = require('../signin');
 const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
 const { createAccounts } = require('../accounts');
@@ -34,6 +36,15 @@ async function http(url, { as, body, expect = 200 } = {}) {
     const data = await res.json();
     if (expect !== null) assert.equal(res.status, expect, `${url}: ${JSON.stringify(data)}`);
     return data;
+}
+// Follows a one-time link, as the person it was sent to would.
+async function join(name, { link }) {
+    const res = await fetch(`${base}/api/auth/accept`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: link.split('#invite=')[1], password: crypto.randomBytes(12).toString('hex') }),
+    });
+    assert.equal(res.status, 200);
+    [cookies[name]] = res.headers.get('set-cookie').split(';');
 }
 async function check(name, work) {
     const t = Date.now();
@@ -117,7 +128,7 @@ const flows = [
                 assert.deepEqual(both.map((r) => r.verdict.level).sort(), ['danger', 'ok']);
             }),
         ]);
-        await check('the regulator sees both reused codes', async () => {
+        await check('the owner sees both reused codes', async () => {
             const { duplicates } = await http('/alerts', { as: REG });
             assert.deepEqual(duplicates.filter((d) => d.batchId === id).map((d) => d.serial).sort(), [1, 5]);
         });
@@ -200,10 +211,36 @@ const flows = [
         });
     },
 
+    async function workspaces() {
+        const id = `SAME-${run}`;
+        // As long as an id may be, because it ends up in a certificate's name.
+        const farm = `FARM-${run}-`.padEnd(48, 'X');
+        const batch = (product) => ({ id, category: 'PRODUCE', unit: 'GRAM', quantity: 1000, product, origin: 'Nyeri', producedOn: '2026-12-20' });
+        await check('a new workspace and business work with no hand steps, and share a batch id without mixing', async () => {
+            await join('E2E-boss', await http('/workspaces', { as: PLATFORM, expect: 201, body: { id: 'E2E', name: 'Test workspace', adminName: 'Boss', adminUsername: 'e2e-boss' } }));
+            await join('E2E-farm', await http('/participants', { as: 'E2E-boss', expect: 201, body: { id: farm, kind: 'FARMER', name: 'Farm', county: 'Nyeri', adminName: 'Farmer', adminUsername: 'e2e-farm' } }));
+            await Promise.all([http('/batches', { as: F, expect: 201, body: batch('Ours') }), http('/batches', { as: 'E2E-farm', expect: 201, body: batch('Theirs') })]);
+            for (const [as, product] of [[F, 'Ours'], [REG, 'Ours'], ['E2E-farm', 'Theirs'], ['E2E-boss', 'Theirs']]) assert.equal((await http(`/trace/${id}`, { as })).batch.product, product);
+            assert.equal(JSON.stringify(await http('/me', { as: REG })).includes(farm), false);
+            await http(`/batches/${id}/recall`, { as: 'E2E-boss', body: { reason: 'Test' } });
+            assert.equal((await http(`/trace/${id}`, { as: F })).batch.status, 'ACTIVE');
+        });
+        await check('the chain names records only to their own workspace', async () => {
+            const entries = async (as) => (await http('/chain', { as })).blocks.flatMap((b) => b.transactions).filter((x) => x.subject === farm).length;
+            assert.deepEqual([await entries(REG), await entries('E2E-boss') > 0], [0, true]);
+            assert.ok((await http('/chain', { as: REG })).blocks.some((b) => b.transactions.some((x) => x.elsewhere)));
+        });
+        await check('businesses that never held a batch cannot look it up, and an overseer can look but not touch', async () => {
+            assert.match((await http(`/trace/${id}`, { as: M, expect: 400 })).error, /not made or held/);
+            assert.equal((await http(`/trace/${id}`, { as: 'overseer' })).batch.product, 'Ours');
+            assert.match((await http(`/batches/${id}/recall`, { as: 'overseer', expect: 400, body: { reason: 'x' } })).error, /not linked/);
+        });
+    },
+
     async function refusals() {
-        await check('the ledger refuses a farmer making alcohol or acting as regulator', async () => {
+        await check('the ledger refuses a farmer making alcohol or acting as the owner', async () => {
             assert.match((await http('/batches', { as: F, expect: 400, body: { id: `BREW-${run}`, category: 'ALCOHOL', unit: 'MILLILITRE', quantity: 5 } })).error, /licensed manufacturer/);
-            assert.match((await http(`/participants/${D}/status`, { as: F, expect: 400, body: { status: 'SUSPENDED', reason: 'x' } })).error, /Only the regulator/);
+            assert.match((await http(`/participants/${D}/status`, { as: F, expect: 400, body: { status: 'SUSPENDED', reason: 'x' } })).error, /Only the workspace owner/);
         });
     },
 ];
@@ -214,17 +251,13 @@ async function main() {
     const db = labels.open(path.join(dir, 'e2e.db'));
     smsApi = await fakeSmsApi();
     const gateway = { secret: GATEWAY_SECRET, sendSms: createSmsSender({ url: smsApi.url, username: 'sandbox', apiKey: 'none' }) };
-    const server = createApp({ ledger, db, publicUrl: 'http://localhost', claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
+    const server = createApp({ ledger, enrol, db, publicUrl: 'http://localhost', claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     base = `http://127.0.0.1:${server.address().port}`;
     const accounts = createAccounts(db);
-    for (const name of [D, M, R, F, C, REG, LINE]) {
-        const res = await fetch(`${base}/api/auth/accept`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: accounts.invite(accounts.add({ username: name, name, identity: name })), password: crypto.randomBytes(12).toString('hex') }),
-        });
-        assert.equal(res.status, 200);
-        [cookies[name]] = res.headers.get('set-cookie').split(';');
+    for (const name of [D, M, R, F, C, REG, LINE, 'overseer', PLATFORM]) {
+        const username = name.replace('*', '').toLowerCase();
+        await join(name, { link: `#invite=${accounts.invite(accounts.add({ username, name, identity: name, admin: name === PLATFORM }))}` });
     }
     await Promise.all(flows.map((flow) => flow()));
     fs.rmSync(dir, { recursive: true });

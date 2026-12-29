@@ -9,7 +9,7 @@ const m = require('../lib/merkle');
 const REG = { msp: 'Org1MSP', attrs: { 'trace.role': 'regulator' } };
 const as = (id, msp = 'Org2MSP') => ({ msp, attrs: { 'trace.participant': id } });
 const line = (id, msp = 'Org2MSP') => ({ msp, attrs: { 'trace.participant': id, 'trace.role': 'line' } });
-const PUBLIC = { msp: 'Org1MSP' };
+const PUBLIC = { msp: 'Org1MSP', attrs: { 'trace.role': 'public' } };
 
 const people = [
     ['WANJIKU', 'FARMER'], ['KIAMBU-COOP', 'COOPERATIVE'], ['MILLER', 'PROCESSOR'], ['DISTILLER', 'MANUFACTURER'],
@@ -58,9 +58,9 @@ async function move(l, lot, from, to, q) {
 test('only the regulator registers, and only with its role attribute', async () => {
     const l = await setup();
     const p = JSON.stringify({ id: 'X1' });
-    await assert.rejects(l.call(PUBLIC, 'registerParticipant', p), /Only the regulator/);
-    await assert.rejects(l.call({ msp: 'Org2MSP', attrs: { 'trace.role': 'regulator' } }, 'registerParticipant', p), /Only the regulator/);
-    await assert.rejects(l.call(as('DISTILLER'), 'setParticipantStatus', 'DUKA', 'SUSPENDED', 'x'), /Only the regulator/);
+    await assert.rejects(l.call(PUBLIC, 'registerParticipant', p), /Only the workspace owner/);
+    await assert.rejects(l.call({ msp: 'Org2MSP', attrs: { 'trace.role': 'regulator' } }, 'registerParticipant', p), /Only the workspace owner/);
+    await assert.rejects(l.call(as('DISTILLER'), 'setParticipantStatus', 'DUKA', 'SUSPENDED', 'x'), /Only the workspace owner/);
 });
 
 test('another organisation cannot impersonate a participant', async () => {
@@ -98,8 +98,8 @@ test('custody changes only when the receiver confirms', async () => {
     const got = await l.call(as('MOVERS'), 'receiveLot', 'GIN1', '');
     assert.equal(got.holder, 'MOVERS');
     await assert.rejects(l.call(as('MOVERS'), 'receiveLot', 'GIN1', ''), /not on its way/);
-    assert.deepEqual((await l.call(PUBLIC, 'listLots', 'DISTILLER')), []);
-    assert.equal((await l.call(PUBLIC, 'listLots', 'MOVERS')).length, 1);
+    assert.deepEqual((await l.call(as('DISTILLER'), 'myStock')), []);
+    assert.equal((await l.call(as('MOVERS'), 'myStock')).length, 1);
 });
 
 test('reject returns goods, and cancel frees goods sent to a suspended receiver', async () => {
@@ -112,7 +112,7 @@ test('reject returns goods, and cancel frees goods sent to a suspended receiver'
     await assert.rejects(l.call(as('MOVERS'), 'cancelDispatch', 'GIN1', 'x'), /not on its way from MOVERS/);
     const back = await l.call(as('DISTILLER'), 'cancelDispatch', 'GIN1', 'Suspended');
     assert.deepEqual([back.holder, back.status, back.recipient], ['DISTILLER', 'HELD', null]);
-    assert.deepEqual(await l.call(PUBLIC, 'listLots', 'DUKA'), []);
+    assert.deepEqual(await l.call(as('DUKA'), 'myStock'), []);
 });
 
 test('splits cover every bottle exactly once', async () => {
@@ -121,7 +121,7 @@ test('splits cover every bottle exactly once', async () => {
     await move(l, 'GIN1', 'DISTILLER', 'MOVERS', 60);
     await move(l, 'GIN1.1', 'MOVERS', 'DUKA', 10);
     await move(l, 'GIN1.1', 'MOVERS', 'BAR', 20);
-    const { lots } = await l.call(PUBLIC, 'trace', 'GIN1');
+    const { lots } = await l.call(REG, 'trace', 'GIN1');
     const covered = lots.flatMap((x) => {
         assert.equal(x.to - x.from + 1, x.quantity);
         return Array.from({ length: x.quantity }, (_, i) => x.from + i);
@@ -166,7 +166,7 @@ test('recalling an ingredient reaches the finished bottles', async () => {
     const l = await setup();
     await l.call(as('DISTILLER'), 'createBatch', spirit('SPIRIT', 100000));
     await bottle(l, bottled('GIN1', 40, { inputs: [{ lotId: 'SPIRIT', quantity: 50000 }] }));
-    await assert.rejects(l.call(as('DUKA'), 'recallBatch', 'SPIRIT', 'x'), /Only the producer or the regulator/);
+    await assert.rejects(l.call(as('DUKA'), 'recallBatch', 'SPIRIT', 'x'), /Only the producer or the workspace owner/);
     await l.call(REG, 'recallBatch', 'SPIRIT', 'Methanol found');
     assert.deepEqual((await l.call(PUBLIC, 'checkUnit', 'GIN1', 1)).recalledBy.map((r) => [r.id, r.reason]), [['SPIRIT', 'Methanol found']]);
     await assert.rejects(l.call(as('DISTILLER'), 'dispatchLot', 'GIN1', 'DUKA', 5), /recall of SPIRIT/);
@@ -249,7 +249,7 @@ test('finishing with nothing scanned empties the lot', async () => {
     const l = await setup();
     await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1'));
     assert.equal((await l.call(line('DISTILLER'), 'finishBottling', 'GIN1')).voided, 100);
-    assert.deepEqual(await l.call(PUBLIC, 'listLots', 'DISTILLER'), []);
+    assert.deepEqual(await l.call(as('DISTILLER'), 'myStock'), []);
 });
 
 test('activation refuses bad numbers, recalled batches and bulk stock', async () => {
@@ -279,7 +279,7 @@ test('bottled batches need a licensed, active printer and the label file hash', 
 test('only the regulator can record a printer key, and printers never hold stock', async () => {
     const l = await setup();
     const printer = (publicKey) => JSON.stringify({ id: 'EVIL', kind: 'PRINTER', name: 'E', county: 'X', mspId: 'Org2MSP', licence: 'L', licenceExpires: '2027-01-01', publicKey });
-    await assert.rejects(l.call(as('DISTILLER'), 'registerParticipant', printer(KEY)), /Only the regulator/);
+    await assert.rejects(l.call(as('DISTILLER'), 'registerParticipant', printer(KEY)), /Only the workspace owner/);
     for (const bad of [undefined, 'age1short', KEY.toUpperCase(), `AGE-SECRET-KEY-1${'Q'.repeat(58)}`]) {
         await assert.rejects(l.call(REG, 'registerParticipant', printer(bad)), /needs its public key/);
     }
@@ -331,7 +331,7 @@ test('a business can only use its own open places, on stock it holds', async () 
     await l.call(as('WANJIKU'), 'closePlace', 'PL-1');
     await assert.rejects(step(l, 'WANJIKU', 'CHERRY'), /is closed/);
     await assert.rejects(l.call(as('WANJIKU'), 'closePlace', 'PL-1'), /already closed/);
-    assert.deepEqual((await l.call(PUBLIC, 'listPlaces')).map((p) => [p.id, p.status]), [['PL-1', 'CLOSED'], ['PL-2', 'OPEN']]);
+    assert.deepEqual((await l.call(REG, 'listPlaces')).map((p) => [p.id, p.status]), [['PL-1', 'CLOSED'], ['PL-2', 'OPEN']]);
 });
 
 test('bottling records when it started, when it last ran, and where', async () => {
@@ -339,7 +339,7 @@ test('bottling records when it started, when it last ran, and where', async () =
     await addPlace(l, 'DISTILLER', 'PL-1', { type: 'PLANT' });
     await l.call(as('DISTILLER'), 'createBatch', bottled('GIN1', 10));
     const first = await l.call(line('DISTILLER'), 'activateUnits', 'GIN1', '[[1,5]]', '{"place":"PL-1"}');
-    const { bottling } = (await activate(l, [6, 10]), await l.call(PUBLIC, 'trace', 'GIN1'));
+    const { bottling } = (await activate(l, [6, 10]), await l.call(REG, 'trace', 'GIN1'));
     assert.equal(first.startedAt, first.lastAt);
     assert.equal(bottling.startedAt, first.startedAt);
     assert.ok(bottling.lastAt > first.lastAt);
@@ -361,7 +361,7 @@ const packs = (id, n, extra = {}) => coffee(id, {
 
 test('a template decides who makes it, in what units and with which details', async () => {
     const l = await setup();
-    await assert.rejects(save(l, {}, as('MILLER')), /Only the regulator/);
+    await assert.rejects(save(l, {}, as('MILLER')), /Only the workspace owner/);
     await assert.rejects(l.call(as('WANJIKU'), 'createBatch', coffee('C1')), /Template COFFEE does not exist/);
     assert.equal((await save(l)).version, 1);
     const make = (who, extra) => l.call(as(who), 'createBatch', coffee('C1', extra));
@@ -382,14 +382,14 @@ test('changing or retiring a template leaves earlier batches as they were', asyn
     await l.call(as('WANJIKU'), 'createBatch', coffee('C1'));
     const second = await save(l, { fields: [], requiredSteps: ['Grading'], balance: 'NONE' });
     assert.equal(second.version, 2);
-    const old = await l.call(PUBLIC, 'trace', 'C1');
+    const old = await l.call(REG, 'trace', 'C1');
     assert.deepEqual([old.template.version, old.template.fields.length, old.batch.balance], [1, 4, 'AMOUNT']);
     await l.call(as('WANJIKU'), 'dispatchLot', 'C1', 'MILLER', 5);
     await l.call(REG, 'setTemplateStatus', 'COFFEE', 'RETIRED');
     await assert.rejects(l.call(as('WANJIKU'), 'createBatch', coffee('C2', { details: {} })), /is retired/);
     await l.call(REG, 'setTemplateStatus', 'COFFEE', 'ACTIVE');
     await l.call(as('WANJIKU'), 'createBatch', coffee('C2', { details: {} }));
-    assert.equal((await l.call(PUBLIC, 'trace', 'C2')).template.version, 2);
+    assert.equal((await l.call(REG, 'trace', 'C2')).template.version, 2);
 });
 
 test('batches made before templates still trace, check and move', async () => {
@@ -400,7 +400,7 @@ test('batches made before templates still trace, check and move', async () => {
     for (const added of ['templateVersion', 'balance', 'requiredSteps', 'details', 'packSize', 'packUnit']) delete old[added];
     l.state.set(key, Buffer.from(JSON.stringify(old)));
     await save(l, { id: 'ALCOHOL', name: 'Alcohol', units: ['BOTTLE'] });
-    const found = await l.call(PUBLIC, 'trace', 'GIN1');
+    const found = await l.call(REG, 'trace', 'GIN1');
     assert.deepEqual([found.template.id, found.template.version, found.template.balance], ['ALCOHOL', 1, 'ALCOHOL']);
     await move(l, 'GIN1', 'DISTILLER', 'DUKA', 10);
     assert.equal((await l.call(PUBLIC, 'checkUnit', 'GIN1', 3)).onSale, true);

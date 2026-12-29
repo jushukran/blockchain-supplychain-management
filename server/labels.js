@@ -29,6 +29,11 @@ function open(file) {
             id INTEGER PRIMARY KEY, at TEXT NOT NULL, batch_id TEXT NOT NULL, serial INTEGER NOT NULL,
             place TEXT NOT NULL, note TEXT);
     `);
+    // Rows from before workspaces belong to the original one, whose id is empty.
+    for (const table of ['label_files', 'number_blocks', 'scans', 'reports']) {
+        const known = db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = 'workspace'`).get();
+        if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN workspace TEXT NOT NULL DEFAULT ''`);
+    }
     return db;
 }
 
@@ -54,23 +59,23 @@ function save(db, { root, leaves }) {
 
 // One statement, so two batches made at once can't share numbers. Blocks are never freed: a printed number must
 // not come to mean another bottle, even if its batch never reached the ledger.
-function reserveNumbers(db, batchId, { root, leaves }) {
-    const row = db.prepare(`INSERT INTO number_blocks (first, count, batch_id, root)
-        SELECT next, :count, :batchId, :root FROM (SELECT COALESCE(MAX(first + count), :start) AS next FROM number_blocks)
+function reserveNumbers(db, workspace, batchId, { root, leaves }) {
+    const row = db.prepare(`INSERT INTO number_blocks (first, count, batch_id, root, workspace)
+        SELECT next, :count, :batchId, :root, :workspace FROM (SELECT COALESCE(MAX(first + count), :start) AS next FROM number_blocks)
         WHERE next + :count - 1 <= :last RETURNING first`)
-        .get({ count: leaves.length, batchId, root, start: bottleNumber.FIRST, last: bottleNumber.LAST });
+        .get({ count: leaves.length, workspace, batchId, root, start: bottleNumber.FIRST, last: bottleNumber.LAST });
     if (!row) throw new Error('Bottle numbers have run out');
     return leaves.map((_, i) => bottleNumber.withCheck(row.first + i));
 }
 
 function findNumber(db, n) {
-    const row = db.prepare('SELECT first, count, batch_id AS batch, root FROM number_blocks WHERE first <= ? ORDER BY first DESC LIMIT 1').get(n);
-    return row && n < row.first + row.count ? { batch: row.batch, serial: n - row.first + 1, root: row.root } : null;
+    const row = db.prepare('SELECT first, count, batch_id AS batch, root, workspace FROM number_blocks WHERE first <= ? ORDER BY first DESC LIMIT 1').get(n);
+    return row && n < row.first + row.count ? { workspace: row.workspace, batch: row.batch, serial: n - row.first + 1, root: row.root } : null;
 }
 
-function saveFile(db, file) {
+function saveFile(db, workspace, file) {
     const hash = crypto.createHash('sha256').update(file).digest('hex');
-    db.prepare('INSERT INTO label_files (hash, file) VALUES (?, ?)').run(hash, file);
+    db.prepare('INSERT INTO label_files (hash, file, workspace) VALUES (?, ?, ?)').run(hash, file, workspace);
     return hash;
 }
 
@@ -78,6 +83,8 @@ function file(db, hash) {
     const row = hash && db.prepare('SELECT file FROM label_files WHERE hash = ?').get(hash);
     return row ? Buffer.from(row.file) : null;
 }
+
+const fileWorkspace = (db, hash) => db.prepare('SELECT workspace FROM label_files WHERE hash = ?').get(hash)?.workspace ?? null;
 
 function proof(db, root, serial) {
     const row = db.prepare('SELECT leaves FROM label_trees WHERE root = ?').get(root);
@@ -89,4 +96,4 @@ function proof(db, root, serial) {
     return merkle.proofFor(merkle.levels(leaves), serial - 1);
 }
 
-module.exports = { CODE_LENGTH, open, create, save, reserveNumbers, findNumber, saveFile, file, proof, formatCode, normaliseCode };
+module.exports = { CODE_LENGTH, open, create, save, reserveNumbers, findNumber, saveFile, file, fileWorkspace, proof, formatCode, normaliseCode };

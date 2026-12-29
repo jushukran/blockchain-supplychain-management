@@ -34,13 +34,13 @@ function createPlaces(db) {
         return { id: row.id, fingerprint: fingerprint(row) };
     }
 
-    // Only the owner and the regulator get the name and exact pin. Others get a point rounded to about 11 km.
+    // Only the place's owner, the workspace owner and an overseer get the name and exact pin. Others get a point rounded to about 11 km.
     function describe(onLedger, user) {
         const { id, owner, type, area, status } = onLedger;
         const row = get(id);
         const base = { id, owner, type, area, status };
         if (!row) return base;
-        const exact = user.type === 'regulator' || user.participant === owner;
+        const exact = ['regulator', 'overseer'].includes(user.type) || user.participant === owner;
         const round = (n) => Math.round(n * 10) / 10;
         return {
             ...base, exact, altered: fingerprint(row) !== onLedger.fingerprint,

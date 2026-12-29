@@ -88,8 +88,14 @@ function table(headings, rows, empty) {
     h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, c)))))));
 }
 
+// Names what this device remembers. Two workspaces can use the same business id.
+const mine = () => [me.workspace.id, me.participant.id].filter(Boolean).join('/');
+// An overseer sees what the owner sees, without the buttons.
+const owns = () => me.type === 'regulator';
+const seesAll = () => owns() || me.type === 'overseer';
+
 // Where this device is being used. Chosen once, then sent with everything done from here.
-const workKey = () => `workplace:${me.participant.id}`;
+const workKey = () => `workplace:${mine()}`;
 const workplace = () => JSON.parse(localStorage.getItem(workKey()) || '{}');
 const placeName = (p) => p.name || `${p.type.toLowerCase()} in ${p.area}`;
 
@@ -428,6 +434,47 @@ function showLabels(batch) {
     h('p', { className: 'muted' }, 'You can download it again later from Trace. Labels are dead until the packing line scans them.')));
 }
 
+// Shown once: the server keeps only a hash of it.
+function showInvite(who, link) {
+  $('view').prepend(h('section', { className: 'card stack' },
+    h('h2', {}, `Send this link to ${who}`),
+    h('p', {}, h('code', {}, link)),
+    h('p', { className: 'muted' }, 'It works once, for 3 days, and is shown only now. Whoever opens it first chooses the password, so send it privately.'),
+    button('Copy link', 'quiet', () => navigator.clipboard.writeText(link))));
+  $('view').scrollIntoView();
+}
+const usernameField = (label, name) => field(label, name, { pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]{2,31}', title: '3 to 32 letters, digits, dots or dashes', autocapitalize: 'none' });
+
+function businessForm() {
+  const forPrinters = field('Public key, starting age1', 'publicKey', { placeholder: 'age1…' });
+  const forOthers = [field('Its administrator\'s full name', 'adminName', { maxLength: 100 }), usernameField('Administrator\'s username', 'adminUsername')];
+  const hint = h('p', { className: 'small muted' });
+  const el = form({ className: 'card stack' }, async (d) => {
+    const { link } = await api('/participants', { ...d, id: d.id.toUpperCase() });
+    await refresh('people');
+    if (link) showInvite(d.adminName, link);
+  },
+  h('h2', {}, 'Add a business'),
+  h('div', { className: 'fields' },
+    field('Id', 'id', { pattern: '[A-Za-z0-9][A-Za-z0-9\\-]{1,47}', title: 'Letters, digits and dashes' }), field('Name', 'name'),
+    select('Kind', 'kind', Object.keys(KIND_ICON).map((k) => [k, k.toLowerCase()])),
+    field('County or region', 'county', { maxLength: 60 }), ...forOthers, forPrinters,
+    field('Licence number (optional)', 'licence', { required: false, maxLength: 60 }), field('Licence expires (optional)', 'licenceExpires', { type: 'date', required: false })),
+  hint, h('button', {}, 'Add business'));
+  const sync = () => {
+    const printer = el.elements.kind.value === 'PRINTER';
+    for (const [label, show] of [[forPrinters, printer], ...forOthers.map((x) => [x, !printer])]) {
+      label.hidden = !show;
+      label.querySelector('input').disabled = !show;
+    }
+    hint.textContent = printer ? 'A label printer makes this key on the label printer page and never signs in. Confirm the key with them by phone.'
+      : 'You get a one-time link to send to the administrator, who then invites the rest of the staff.';
+  };
+  el.elements.kind.addEventListener('change', sync);
+  sync();
+  return el;
+}
+
 const views = {
   stock: ['Stock', async () => {
     const lots = await api('/lots');
@@ -445,11 +492,11 @@ const views = {
     const stock = (await api('/lots')).filter((l) => l.holder === me.participant.id && l.status === 'HELD' && !NUMBERED.includes(l.unit) && !l.recalled);
     const choices = myTemplates();
     const pick = h('select', {}, choices.map((t) => h('option', { value: t.id }, t.name)));
-    const saved = localStorage.getItem(`template:${me.participant.id}`);
+    const saved = localStorage.getItem(`template:${mine()}`);
     if (choices.some((t) => t.id === saved)) pick.value = saved;
     const holder = h('div');
     const draw = () => {
-      localStorage.setItem(`template:${me.participant.id}`, pick.value);
+      localStorage.setItem(`template:${mine()}`, pick.value);
       holder.replaceChildren(batchForm(choices.find((t) => t.id === pick.value), stock));
     };
     pick.addEventListener('change', draw);
@@ -460,7 +507,7 @@ const views = {
   bottling: ['Packing line', async () => {
     const batches = await api('/bottling');
     // Unsent scans survive a refresh; losing them would leave good bottles with dead labels.
-    const store = `scans:${me.participant.id}`;
+    const store = `scans:${mine()}`;
     if (!batches.length) return [empty('box', 'No run is open. The office records a batch first.')];
     const scanned = new Map(Object.entries(JSON.parse(localStorage.getItem(store) || '{}'))
       .filter(([id]) => batches.some((b) => b.id === id)).map(([id, list]) => [id, new Set(list)]));
@@ -485,8 +532,8 @@ const views = {
     const scan = form({ className: 'card stack' }, async (d, el) => {
       el.reset();
       el.elements.label.focus();
-      const [, id, serial] = /\/v\/([A-Z0-9-]+)\/(\d+)$/.exec(d.label.trim()) || [];
-      const batch = batches.find((b) => b.id === id);
+      const [, workspace = '', id, serial] = /\/v\/(?:([A-Z0-9-]+)\/)?([A-Z0-9-]+)\/(\d+)$/.exec(d.label.trim()) || [];
+      const batch = workspace === me.workspace.id && batches.find((b) => b.id === id);
       if (!batch || Number(serial) < 1 || Number(serial) > batch.quantity) throw new Error(`Not a label from an open run: ${d.label}`);
       if (!scanned.has(id)) scanned.set(id, new Set());
       const repeat = scanned.get(id).has(Number(serial));
@@ -530,7 +577,7 @@ const views = {
         h('p', { className: 'small' }, `Made by: ${t.makers.map((m) => m.toLowerCase()).join(', ')}`),
         h('p', { className: 'small' }, `Details: ${t.fields.map((f) => f.label).join(', ') || 'none'}`),
         t.requiredSteps.length > 0 && h('p', { className: 'small' }, `Required before sending: ${t.requiredSteps.join(', ')}`),
-        h('div', { className: 'row' }, button('Edit', 'quiet', () => edit(t)),
+        owns() && h('div', { className: 'row' }, button('Edit', 'quiet', () => edit(t)),
           button(t.status === 'ACTIVE' ? 'Retire' : 'Restore', t.status === 'ACTIVE' ? 'danger' : 'quiet', async () => {
             await api(`/templates/${t.id}/status`, { status: t.status === 'ACTIVE' ? 'RETIRED' : 'ACTIVE' });
             await refresh('templates');
@@ -539,7 +586,7 @@ const views = {
     return [
       tiles('ACTIVE'),
       me.templates.some((t) => t.status === 'RETIRED') && h('details', {}, h('summary', {}, 'Retired'), tiles('RETIRED')),
-      h('section', { className: 'card stack' }, h('h2', {}, 'Add a product type'),
+      owns() && h('section', { className: 'card stack' }, h('h2', {}, 'Add a product type'),
         h('p', { className: 'muted' }, 'Start from a ready-made one and change what you need. These are starting points, not legal requirements.'),
         h('div', { className: 'row' }, ...spare.map((p) => button(p.name, 'quiet', () => edit(p))), button('Blank', 'quiet', () => edit(null)))),
       editor,
@@ -563,7 +610,7 @@ const views = {
       const p = await phonePosition();
       add.elements.position.value = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
     }), h('button', {}, 'Add place')),
-    h('p', { className: 'small muted' }, 'Only you and the regulator see the name and exact position. Other businesses see the type, the area and a point within about 11 km. The ledger keeps the type and area for good. To move a place, close it and add a new one.'));
+    h('p', { className: 'small muted' }, 'Only you, the workspace owner and its overseers see the name and exact position. Other businesses see the type, the area and a point within about 11 km. The ledger keeps the type and area for good. To move a place, close it and add a new one.'));
     return [
       places.length ? h('section', { className: 'card' }, table(['Name', 'Type', 'Area', 'Position', 'Status', ''], places.map((p) => [
         h('div', { className: 'with-icon' }, icon('pin', 'icon little'), h('span', {}, placeName(p))), p.type.toLowerCase(), p.area, p.lat === undefined ? 'missing' : `${p.lat}, ${p.lng}`,
@@ -582,7 +629,7 @@ const views = {
     const out = h('div', { className: 'stack' });
     const search = async (id) => {
       const t = await api(`/trace/${encodeURIComponent(id.trim().toUpperCase())}`);
-      const canRecall = t.batch.status === 'ACTIVE' && (me.type === 'regulator' || me.type === 'participant' && t.batch.producer === me.participant.id);
+      const canRecall = t.batch.status === 'ACTIVE' && (owns() || me.type === 'participant' && t.batch.producer === me.participant.id);
       const journey = await journeySection(t.journey);
       out.replaceChildren(
         h('section', { className: 'card stack' },
@@ -603,34 +650,23 @@ const views = {
         journey,
         h('h2', {}, 'Where it is now'),
         ...t.lots.map((l) => h('section', { className: 'card' },
-          h('h3', {}, `${l.id}: ${amount(l.quantity, t.batch.unit)}${l.from && l.quantity ? `, numbers ${l.from} to ${l.to}` : ''} · ${nameOf(l.holder)}`))));
+          h('h3', {}, `${l.id}: ${amount(l.quantity, t.batch.unit)}${l.from && l.quantity ? `, numbers ${l.from} to ${l.to}` : ''} · ${l.status === 'PASSED_ON' ? 'passed on' : nameOf(l.holder)}`))));
     };
     return [form({ className: 'card stack' }, (d) => search(d.id), field('Batch id', 'id'), h('button', {}, 'Trace')), out];
   }],
 
-  people: ['Participants', async () => [
+  people: ['Businesses', async () => [
     h('section', { className: 'card' }, table(['Id', 'Name', 'Kind', 'County', 'Status', ''], me.participants.map((p) => [
       h('code', {}, p.id), h('div', { className: 'with-icon' }, icon(KIND_ICON[p.kind], 'icon little'), h('span', {}, p.name)), p.kind.toLowerCase(), p.county,
       h('span', { className: `tag ${p.status === 'ACTIVE' ? 'ok' : 'danger'}` }, p.status.toLowerCase()),
-      button(p.status === 'ACTIVE' ? 'Suspend' : 'Reinstate', p.status === 'ACTIVE' ? 'danger' : 'quiet', async () => {
+      owns() && button(p.status === 'ACTIVE' ? 'Suspend' : 'Reinstate', p.status === 'ACTIVE' ? 'danger' : 'quiet', async () => {
         const reason = prompt('Reason:');
         if (!reason) throw new Error('A reason is needed');
         await api(`/participants/${p.id}/status`, { status: p.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE', reason });
         await refresh('people');
       }),
-    ]), 'No participants yet.')),
-    form({ className: 'card stack' }, async (d) => {
-      await api('/participants', { ...d, id: d.id.toUpperCase(), mspId: 'Org2MSP' });
-      await refresh('people');
-    },
-    h('h2', {}, 'License a participant'),
-    h('div', { className: 'fields' },
-      field('Id', 'id'), field('Name', 'name'),
-      select('Kind', 'kind', ['FARMER', 'COOPERATIVE', 'PROCESSOR', 'MANUFACTURER', 'DISTRIBUTOR', 'RETAILER', 'IMPORTER', 'EXPORTER', 'PRINTER'].map((k) => [k, k.toLowerCase()])),
-      field('County', 'county'), field('Licence number', 'licence'), field('Licence expires', 'licenceExpires', { type: 'date' }),
-      field('Public key (label printers only)', 'publicKey', { required: false, placeholder: 'age1…' })),
-    h('p', { className: 'small muted' }, 'They also need a certificate: run network/enrol.sh participant <id>, then invite their administrator under Sign-ins. Label printers don\'t; confirm their public key with them by phone.'),
-    h('button', {}, 'Register')),
+    ]), 'No businesses yet.')),
+    owns() && businessForm(),
   ]],
 
   alerts: ['Alerts', async () => {
@@ -671,11 +707,12 @@ const views = {
         h('div', {}, h('p', { className: 'small muted' }, b.number ? `The fingerprint it carries of block ${b.number - 1}` : 'This is the first block, so it points to nothing'),
           b.number > 0 && fingerprint(b.previousHash), b.number > 0 && h('code', {}, b.previousHash)),
         h('h3', {}, 'What was written'),
-        table(['Entry', ...(me.type === 'regulator' ? ['Record'] : []), 'When', 'Signed by', 'Transaction'], b.transactions.map((tx) => {
+        table(['Entry', ...(seesAll() ? ['Record'] : []), 'When', 'Signed by', 'Transaction'], b.transactions.map((tx) => {
+          if (tx.elsewhere) return [h('div', { className: 'with-icon' }, icon('mark', 'icon little'), h('span', { className: 'muted' }, 'Entry in another workspace')), ...(seesAll() ? [''] : []), '', '', ''];
           const [words, name] = ACTIONS[tx.action] || [tx.action, 'regulator'];
           return [
             h('div', { className: 'with-icon' }, icon(name, 'icon little'), h('span', {}, words, !tx.valid && h('span', { className: 'tag danger' }, 'rejected'))),
-            ...(me.type === 'regulator' ? [h('code', {}, tx.subject)] : []),
+            ...(seesAll() ? [h('code', {}, tx.subject)] : []),
             tx.at ? when(tx.at) : '', tx.signedBy.map((org) => NODES[org] || org).join(' and ') || 'network setup', h('code', { title: tx.id }, tx.id ? `${tx.id.slice(0, 12)}…` : ''),
           ];
         }), 'Nothing.'));
@@ -690,7 +727,7 @@ const views = {
         const el = h('button', { type: 'button', className: 'block', dataset: { number: b.number } },
           h('strong', {}, `Block ${b.number}`),
           h('span', { className: 'small muted' }, b.at ? when(b.at) : ''),
-          h('span', { className: 'icons' }, ...b.transactions.slice(0, 4).map((tx) => icon((ACTIONS[tx.action] || [, 'regulator'])[1], 'icon little')),
+          h('span', { className: 'icons' }, ...b.transactions.slice(0, 4).map((tx) => icon(tx.elsewhere ? 'mark' : (ACTIONS[tx.action] || [, 'regulator'])[1], 'icon little')),
             b.transactions.length > 4 && h('span', { className: 'small' }, `+${b.transactions.length - 4}`)),
           h('span', { className: 'small' }, 'Before it', b.number ? fingerprint(b.previousHash) : h('br'), !b.number && 'nothing, the first'),
           h('span', { className: 'small' }, 'This block', fingerprint(b.hash)));
@@ -757,17 +794,12 @@ const views = {
 
   signins: ['Sign-ins', async () => {
     const { accounts, identities } = await api('/accounts');
-    const label = ({ name, participant, type }) => (type === 'regulator' ? `Regulator (${name})`
-      : `${nameOf(participant)}, ${type === 'line' ? 'packing line' : 'office'}`);
-    const works = new Map(identities.map((i) => [i.name, label(i)]));
+    const label = ({ participant, type }) => ({ regulator: 'Workspace owner', overseer: 'Overseer, can only look' }[type]
+      || `${nameOf(participant)}, ${type === 'line' ? 'packing line' : 'office'}`);
+    const works = new Map(identities.map((i) => [i.key, label(i)]));
     const showLink = async (who, link) => {
       await open('signins');
-      $('view').prepend(h('section', { className: 'card stack' },
-        h('h2', {}, `Send this link to ${who}`),
-        h('p', {}, h('code', {}, link)),
-        h('p', { className: 'muted' }, 'It works once, for 3 days, and is shown only now. Whoever opens it first chooses the password, so send it privately.'),
-        button('Copy link', 'quiet', () => navigator.clipboard.writeText(link))));
-      $('view').scrollIntoView();
+      showInvite(who, link);
     };
     const actions = (a) => (a.you ? 'You' : h('div', { className: 'row' },
       a.status !== 'OFF' && button('New link', 'quiet', async () => {
@@ -789,13 +821,40 @@ const views = {
       h('h2', {}, 'Invite someone'),
       h('div', { className: 'fields' },
         field('Full name', 'name', { maxLength: 100 }),
-        field('Username', 'username', { pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]{2,31}', title: '3 to 32 letters, digits, dots or dashes', autocapitalize: 'none' }),
-        select('Works for', 'identity', identities.map((i) => [i.name, label(i)]))),
+        usernameField('Username', 'username'),
+        select('Works for', 'identity', identities.map((i) => [i.key, label(i)]))),
       h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'admin' }), 'Can also manage sign-ins'),
-      h('p', { className: 'small muted' }, me.type === 'regulator'
-        ? 'The person you invite for a business is always its administrator, and invites the rest of its staff.'
+      h('p', { className: 'small muted' }, owns()
+        ? 'The person you invite for a business is always its administrator, and invites the rest of its staff. An overseer, such as an auditor, sees everything here and can change nothing.'
         : 'Give each person their own sign-in, so the record shows who did what. Packing line sign-ins can\'t manage others.'),
       h('button', {}, 'Create link')),
+    ];
+  }],
+
+  workspaces: ['Workspaces', async () => {
+    const all = await api('/workspaces');
+    return [
+      h('section', { className: 'card' }, table(['Name', 'Id', 'Since', 'Status', ''], all.map((w) => [
+        h('div', { className: 'with-icon' }, icon('box', 'icon little'), h('span', {}, w.name)), h('code', {}, w.id || 'none'), when(w.createdAt),
+        h('span', { className: `tag ${{ ACTIVE: 'ok', SUSPENDED: 'danger' }[w.status] || 'warn'}` }, w.status.toLowerCase().replace('_', ' ')),
+        ['ACTIVE', 'SUSPENDED'].includes(w.status) && button(w.status === 'ACTIVE' ? 'Suspend' : 'Restore', w.status === 'ACTIVE' ? 'danger' : 'quiet', async () => {
+          if (w.status === 'ACTIVE' && !confirm(`Suspend ${w.name}? Nobody in it can sign in until you restore it. Buyers can still check its products.`)) return;
+          await api('/workspaces/status', { id: w.id, status: w.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE' });
+          await open('workspaces');
+        }),
+      ]), '')),
+      form({ className: 'card stack' }, async (d) => {
+        const { link } = await api('/workspaces', { ...d, id: d.id.toUpperCase() });
+        await open('workspaces');
+        showInvite(d.adminName, link);
+      },
+      h('h2', {}, 'Open a workspace'),
+      h('div', { className: 'fields' },
+        field('Company name', 'name', { maxLength: 100, placeholder: 'Mlima Coffee Exporters' }),
+        field('Short id, printed in label links for good', 'id', { pattern: '[A-Za-z0-9][A-Za-z0-9\\-]{1,31}', title: '2 to 32 letters, digits and dashes', placeholder: 'MLIMA' }),
+        field('First administrator\'s full name', 'adminName', { maxLength: 100 }), usernameField('Administrator\'s username', 'adminUsername')),
+      h('p', { className: 'small muted' }, 'This takes a few seconds, while its certificates are made. You can\'t see inside a workspace from here.'),
+      h('button', {}, 'Open workspace')),
     ];
   }],
 
@@ -819,11 +878,11 @@ const ACTIONS = {
   saveTemplate: ['Template saved', 'template'], setTemplateStatus: ['Template retired or restored', 'template'],
   dispatchLot: ['Stock sent', 'truck'], receiveLot: ['Stock received', 'shop'], rejectLot: ['Stock rejected', 'truck'], cancelDispatch: ['Dispatch cancelled', 'truck'],
   registerPlace: ['Place added', 'pin'], closePlace: ['Place closed', 'pin'], recordStep: ['Processing step', 'process'],
-  claimUnit: ['Scratch code used', 'phone'], recallBatch: ['Batch recalled', 'regulator'], registerParticipant: ['Business licensed', 'regulator'],
+  claimUnit: ['Scratch code used', 'phone'], recallBatch: ['Batch recalled', 'regulator'], registerParticipant: ['Business added', 'regulator'],
   setParticipantStatus: ['Business suspended or reinstated', 'regulator'], renewLicence: ['Licence renewed', 'regulator'],
   contractSetup: ['Contract installed', 'mark'], networkSetup: ['Network set up', 'mark'],
 };
-const NODES = { Org1MSP: 'Regulator', Org2MSP: 'Trade' };
+const NODES = { Org1MSP: 'Oversight', Org2MSP: 'Trade' };
 
 // The first 16 bytes of a hash as coloured bars, so two equal hashes can be matched by eye.
 function fingerprint(hash) {
@@ -866,14 +925,16 @@ function showSignIn(message = '') {
 
 async function start() {
   me = await api('/me');
-  if (me.type !== 'regulator' && !me.participant) throw new Error('The regulator has not registered this participant yet');
+  if (['participant', 'line'].includes(me.type) && !me.participant) throw new Error('The workspace owner has not added this business yet');
   const makes = me.type === 'participant' && myTemplates().length > 0;
-  const tabs = me.type === 'regulator' ? ['alerts', 'people', 'templates', 'trace'] : me.type === 'line' ? ['bottling', 'trace'] : ['stock', ...(makes ? ['batch'] : []), 'places', 'trace'];
-  tabs.push('chain');
-  if (me.account.admin) tabs.push('signins');
+  const tabs = me.type === 'platform' ? ['workspaces'] : seesAll() ? ['alerts', 'people', 'templates', 'trace'] : me.type === 'line' ? ['bottling', 'trace'] : ['stock', ...(makes ? ['batch'] : []), 'places', 'trace'];
+  if (me.type !== 'platform') tabs.push('chain');
+  if (me.account.admin && me.type !== 'platform') tabs.push('signins');
   tabs.push('password');
-  $('who').textContent = me.participant?.name || 'Regulator';
-  $('role').textContent = me.account.name + (me.participant ? `, ${me.type === 'line' ? 'packing line' : me.participant.kind.toLowerCase()}, ${me.participant.county}` : '');
+  const role = me.participant ? `${me.type === 'line' ? 'packing line' : me.participant.kind.toLowerCase()}, ${me.participant.county}`
+    : { regulator: 'workspace owner', overseer: 'overseer', platform: 'platform administrator' }[me.type];
+  $('who').textContent = me.participant?.name || me.workspace?.name || 'Trace';
+  $('role').textContent = [me.account.name, role, me.participant && me.workspace.name].filter(Boolean).join(' · ');
   $('tabs').replaceChildren(...tabs.map((name) => {
     const el = h('button', { type: 'button', dataset: { view: name } }, views[name][0]);
     el.addEventListener('click', () => act(null, () => open(name)));

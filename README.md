@@ -21,21 +21,43 @@ Hyperledger Composer was retired. No code is shared with it.
   enter the code. It says "Genuine" once, ever. The page is in English and Swahili (Swahili not yet reviewed by a
   native speaker).
 - **Buyers without a smartphone** do the same check by SMS or USSD, with the bottle number in place of the QR.
-- **The regulator** licenses and suspends businesses, recalls batches, and sees reused codes and reports.
+- **The workspace owner** adds and suspends businesses, recalls batches, and sees reused codes and reports.
 
 [docs/RECOMMENDATIONS.md](docs/RECOMMENDATIONS.md) covers what this does and doesn't protect against, other
 blockchains, and what to build next.
 
+## Workspaces
+
+Each customer gets a workspace: a lead company's supply network, with its own businesses, templates, batches and alerts.
+Two workspaces can use the same ids without meeting. The workspace is written in each ledger certificate, and the contract
+puts it in the key of every record, so a mistake in the server can't reach across.
+
+| Who | Can do |
+|---|---|
+| Platform administrator | Opens, suspends and restores workspaces. Has no screen that looks inside one |
+| Workspace owner | Adds businesses and overseers, sets templates, recalls batches. Sees everything in the workspace |
+| Overseer | Sees what the owner sees, and changes nothing. For a regulator or auditor |
+| Business | Sees batches it made or held, and what went into them |
+
+Opening a workspace or adding a business also makes its certificates and a one-time link for its first administrator.
+Suspending a workspace stops its sign-ins, while buyers can still check its products.
+
+Records from before workspaces are the original workspace, which has no id. New label links are
+`/v/<workspace>/<batch>/<number>`; the original workspace's stay `/v/<batch>/<number>`.
+
+**Limits.** All workspaces share one ledger, and whoever runs the nodes can read all of it. One person belongs to one
+workspace.
+
 ## See the blockchain
 
 Sign in and open **Blockchain**. It shows the real blocks from a node, newest on the right, and recomputes every hash to
-check that each block matches its neighbours. Used scratch codes and other contents are never shown, and only the
-regulator sees which record an entry is about. `/architecture` explains the system and needs no sign-in.
+check that each block matches its neighbours. Used scratch codes and other contents are never shown, and only a
+workspace's owner and overseers see which record an entry is about. Entries from other workspaces are shown as just that. `/architecture` explains the system and needs no sign-in.
 
 ## Product templates
 
 A template holds the rules for one kind of product: who may make it, its units, the details each batch must give, which of
-those buyers see, the steps required before it is sent out, and whether amounts are checked against ingredients. The regulator
+those buyers see, the steps required before it is sent out, and whether amounts are checked against ingredients. The workspace owner
 manages them under **Templates**, with no change to the contract. Coffee, packaged food, medicine and clothing come ready-made
 in `server/public/presets.json`. They are starting points, not statements of any law.
 
@@ -51,7 +73,7 @@ result ("phone was there" or "elsewhere") is recorded and the device's position 
 faked, so treat it as a hint.
 
 The ledger holds a place's type, area and a salted fingerprint. Its name and exact pin stay in the server's database,
-shown only to the owner and the regulator; others see a point rounded to about 11 km. Location needs HTTPS outside localhost.
+shown only to the business, the workspace owner and overseers; others see a point rounded to about 11 km. Location needs HTTPS outside localhost.
 Country outlines come from Natural Earth and are served locally, so no map company sees what is looked up.
 
 After seeding, trace `DEMO-COFFEE` for an example.
@@ -70,7 +92,8 @@ You need Docker, `jq`, and Node 24 (`nvm use`).
 ```
 
 Demo usernames and passwords are in `network/wallet/demo-logins.txt`. Try `twiga-distillers`, `mama-atieno`
-(a shop), `kra-officer`, and `line-twiga-distillers` (the bottling line).
+(a shop), `kra-officer` (the workspace owner), `line-twiga-distillers` (the bottling line), `overseer`, and `platform`.
+`savanna-owner` runs a second workspace, which has its own `DEMO-CHERRY`.
 The demo print shop's key file and passphrase are in `network/wallet/CHAPA-PRINTERS/`.
 
 `net.sh stop` pauses the network and keeps the ledger. `net.sh deploy` upgrades the contract.
@@ -88,13 +111,13 @@ the stock version deletes every Fabric network on the machine, so `setup.sh` dis
 ## Sign-ins
 
 Each person has their own username and password, tied to one business's ledger certificate. An administrator invites
-people with a link that works once, for 3 days. A business manages its own staff; the regulator manages its own staff
-and each business's administrators. The ledger records the business, and the server records which person acted.
+people with a link that works once, for 3 days. A business manages its own staff; the workspace owner manages its own staff,
+overseers, and each business's administrators. The ledger records the business, and the server records which person acted.
 
-The first administrator, or one who is locked out, gets a link from the server's command line:
+The platform administrator, or anyone who is locked out, gets a link from the server's command line:
 
 ```bash
-(cd server && node scripts/account.js admin <username> <identity> <full name>)
+(cd server && node scripts/account.js platform <username> <full name>)
 (cd server && node scripts/account.js reset <username>)
 ```
 
@@ -136,7 +159,7 @@ address holds the secret.
 | Folder | Contents |
 |---|---|
 | `contract/` | The Fabric contract. All rules live here, not in the server |
-| `server/` | API, label codes, SMS and USSD checks, buyer page (`/v/<batch>/<bottle>`) and trade console |
+| `server/` | API, label codes, SMS and USSD checks, buyer page and trade console |
 | `network/` | Scripts for a local two-organisation network |
 
 ## Not ready for real use

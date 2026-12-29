@@ -1,7 +1,7 @@
 'use strict';
 
 const { Contract } = require('fabric-contract-api');
-const { REGULATOR_MSP, ROLE_ATTR, PARTICIPANT_ATTR } = require('./config');
+const { REGULATOR_MSP, ROLE_ATTR, PARTICIPANT_ATTR, WORKSPACE_ATTR } = require('./config');
 const { leafHash, verifyProof } = require('./merkle');
 const ranges = require('./ranges');
 const templates = require('./templates');
@@ -21,7 +21,7 @@ class TraceContract extends Contract {
         super('Trace');
     }
 
-    // ---- Participants (regulator only) ----
+    // ---- Participants (workspace owner only) ----
 
     async registerParticipant(ctx, json) {
         this._requireRegulator(ctx);
@@ -35,8 +35,8 @@ class TraceContract extends Contract {
             kind: v.oneOf(p.kind, KINDS, 'Kind'),
             county: v.text(p.county, 'County', 60),
             mspId: v.text(p.mspId, 'MSP id', 60),
-            licence: v.text(p.licence, 'Licence number', 60),
-            licenceExpires: v.date(p.licenceExpires, 'Licence expiry'),
+            licence: v.optionalText(p.licence, 'Licence number', 60),
+            licenceExpires: p.licenceExpires ? v.date(p.licenceExpires, 'Licence expiry') : null,
             status: 'ACTIVE',
             registeredAt: this._now(ctx),
         };
@@ -67,8 +67,11 @@ class TraceContract extends Contract {
         return JSON.stringify(record);
     }
 
+    // Everyone needs to know who they can send to, but not each other's licences or why someone was suspended.
     async listParticipants(ctx) {
-        return JSON.stringify((await this._scan(ctx, 'participant', [])).map((r) => r.value));
+        const everyone = (await this._scan(ctx, 'participant', [])).map((r) => r.value);
+        if (this._seesAll(ctx)) return JSON.stringify(everyone);
+        return JSON.stringify(everyone.map(({ id, name, kind, county, mspId, status, publicKey }) => ({ id, name, kind, county, mspId, status, publicKey })));
     }
 
     // ---- Places ----
@@ -107,7 +110,9 @@ class TraceContract extends Contract {
     }
 
     async listPlaces(ctx) {
-        return JSON.stringify((await this._scan(ctx, 'place', [])).map((r) => r.value));
+        const reader = this._reader(ctx);
+        const places = (await this._scan(ctx, 'place', [])).map((r) => r.value);
+        return JSON.stringify(places.filter((p) => !reader || p.owner === reader));
     }
 
     // `located` is the server's comparison of the person's phone with the place. It is a hint: phones can be fooled.
@@ -355,10 +360,6 @@ class TraceContract extends Contract {
         return JSON.stringify({ ...activation, voided });
     }
 
-    async listActivations(ctx) {
-        return JSON.stringify((await this._scan(ctx, 'activation', [])).map((r) => r.value));
-    }
-
     async _bottling(ctx, batchId) {
         const caller = await this._caller(ctx, templates.MAKERS, 'line');
         const batch = await this._batch(ctx, batchId);
@@ -390,8 +391,7 @@ class TraceContract extends Contract {
         if (quantity > lot.quantity) v.fail(`Lot ${lotId} has only ${lot.quantity} left`);
         let last = null;
         if (caller.id === batch.producer) {
-            const done = lot.trail.filter((s) => s.work).map((s) => s.work.name.toLowerCase());
-            const missing = (batch.requiredSteps || []).filter((name) => !done.includes(name.toLowerCase()));
+            const missing = this._missingSteps(batch, lot);
             if (missing.length) v.fail(`Record this before sending it out: ${missing.join(', ')}`);
         }
         if (templates.isNumbered(batch.unit)) {
@@ -461,11 +461,30 @@ class TraceContract extends Contract {
         return JSON.stringify(lot);
     }
 
-    async listLots(ctx, participantId) {
-        const rows = await this._scan(ctx, 'lotFor', [v.id(participantId, 'Participant id')]);
-        const lots = [];
-        for (const { parts } of rows) lots.push(await this._lot(ctx, parts[1]));
-        return JSON.stringify(lots);
+    // What the caller holds or is about to receive, with what they need to know to act on it.
+    async myStock(ctx) {
+        const me = this._reader(ctx) || v.fail('This identity is not linked to a participant');
+        const stock = [];
+        for (const { parts } of await this._scan(ctx, 'lotFor', [me])) {
+            const lot = await this._lot(ctx, parts[1]);
+            const batch = await this._batch(ctx, lot.batchId);
+            const { product, unit, category } = batch;
+            stock.push({
+                ...this._asSeenBy(lot, me), product, unit, category,
+                ready: templates.isNumbered(unit) ? ranges.ready(await this._activation(ctx, batch.id), lot) : lot.quantity,
+                missing: lot.holder === batch.producer ? this._missingSteps(batch, lot) : [],
+                recalled: this._recalled([batch, ...await this._ancestors(ctx, batch)]).length > 0,
+            });
+        }
+        return JSON.stringify(stock);
+    }
+
+    async myBatches(ctx) {
+        const me = this._reader(ctx) || v.fail('This identity is not linked to a participant');
+        const made = (await this._scan(ctx, 'batch', [])).map((r) => r.value).filter((b) => b.producer === me);
+        const rows = [];
+        for (const batch of made) rows.push({ ...batch, activation: templates.isNumbered(batch.unit) ? await this._activation(ctx, batch.id) : null });
+        return JSON.stringify(rows);
     }
 
     // ---- Recall ----
@@ -474,7 +493,7 @@ class TraceContract extends Contract {
         const batch = await this._batch(ctx, batchId);
         if (!this._isRegulator(ctx)) {
             const caller = await this._caller(ctx);
-            if (caller.id !== batch.producer) v.fail('Only the producer or the regulator can recall a batch');
+            if (caller.id !== batch.producer) v.fail('Only the producer or the workspace owner can recall a batch');
         }
         if (batch.status === 'RECALLED') v.fail(`Batch ${batchId} is already recalled`);
         batch.status = 'RECALLED';
@@ -485,17 +504,82 @@ class TraceContract extends Contract {
     }
 
     async listBatches(ctx) {
+        this._requireOversight(ctx);
         return JSON.stringify((await this._scan(ctx, 'batch', [])).map((r) => r.value));
+    }
+
+    // ---- Tracing: a business sees what it made or held, and what went into that ----
+
+    async trace(ctx, batchId) {
+        const { batch, lots, reader } = await this._visible(ctx, batchId);
+        const ancestors = await this._ancestors(ctx, batch);
+        const bottling = templates.isNumbered(batch.unit) ? await this._activation(ctx, batchId) : null;
+        return JSON.stringify({
+            batch, template: await this._templateOf(ctx, batch), recalledBy: this._recalled([batch, ...ancestors]), lots, bottling,
+            ancestors: reader ? ancestors.map(({ id, product, producer, unit, status }) => ({ id, product, producer, unit, status })) : ancestors,
+        });
+    }
+
+    // Everything that led to a batch: its own history, then that of each lot used to make it, back to the start.
+    // An ingredient's history stops where it was used, and leaves out what else was made from it.
+    async journey(ctx, batchId) {
+        const { batch, lots } = await this._visible(ctx, batchId);
+        const brief = ({ id, product, unit, producer, producedOn, inputs }) => ({ id, product, unit, producer, producedOn, inputs });
+        const visits = [{
+            batch: brief(batch), usedIn: null, lots: lots.map(({ id, trail }) => ({ id, trail })),
+            bottling: templates.isNumbered(batch.unit) ? await this._activation(ctx, batchId) : null,
+        }];
+        const expanded = new Set();
+        const queue = [batch];
+        while (queue.length) {
+            const child = queue.shift();
+            if (expanded.has(child.id)) continue;
+            expanded.add(child.id);
+            for (const { lotId, batchId: parentId } of child.inputs) {
+                if (visits.length > MAX_ANCESTRY) v.fail(`Batch ${batch.id} has too long a history to show`);
+                const parent = await this._batch(ctx, parentId);
+                const { trail } = await this._lot(ctx, lotId);
+                const here = (s) => s.action === 'USED' && s.note === child.id;
+                const upTo = trail.slice(0, trail.findIndex(here) + 1).filter((s) => s.action !== 'USED' || here(s));
+                visits.push({ batch: brief(parent), usedIn: child.id, lots: [{ id: lotId, trail: upTo }], bottling: null });
+                queue.push(parent);
+            }
+        }
+        const used = new Set(visits.flatMap((x) => [x.bottling?.where?.place, ...x.lots.flatMap((l) => l.trail.map((s) => s.where?.place))]).filter(Boolean));
+        const places = [];
+        for (const id of [...used].sort()) places.push(await this._must(ctx, 'place', id, 'Place'));
+        return JSON.stringify({ visits, places });
+    }
+
+    async _visible(ctx, batchId) {
+        const reader = this._reader(ctx);
+        const batch = await this._get(ctx, this._key(ctx, 'batch', v.id(batchId, 'Batch id')));
+        const all = batch ? await this._lotsOf(ctx, batchId) : [];
+        const lots = !reader || batch?.producer === reader ? all : all.map((lot) => this._asSeenBy(lot, reader)).filter(Boolean);
+        // One answer for "missing" and "not yours", so ids can't be tried to learn what a rival makes.
+        if (!batch || !lots.length) v.fail(reader ? `You have not made or held a batch called ${batchId}` : `Batch ${batchId} does not exist`);
+        return { batch, lots, reader };
+    }
+
+    // A past holder sees a lot as it was when it left them, not where it went next. Nobody sees what an earlier holder
+    // made from their part of it.
+    _asSeenBy(lot, reader) {
+        const own = (trail) => trail.filter((s) => s.action !== 'USED' || s.from === reader);
+        if (lot.holder === reader || lot.recipient === reader) return { ...lot, trail: own(lot.trail) };
+        const last = lot.trail.findLastIndex((s) => s.from === reader || s.to === reader);
+        if (last < 0) return null;
+        const trail = own(lot.trail.slice(0, last + 1));
+        return { ...lot, trail, quantity: lot.trail[last].quantity, holder: null, recipient: null, status: 'PASSED_ON', splits: 0 };
     }
 
     // ---- Consumer checks ----
 
-    async trace(ctx, batchId) {
-        const batch = await this._batch(ctx, batchId);
-        const ancestors = await this._ancestors(ctx, batch);
-        const lots = (await this._lotsOf(ctx, batchId));
-        const bottling = templates.isNumbered(batch.unit) ? await this._activation(ctx, batchId) : null;
-        return JSON.stringify({ batch, template: await this._templateOf(ctx, batch), ancestors, recalledBy: this._recalled([batch, ...ancestors]), lots, bottling });
+    // For the label printer, who has the file but no sign-in.
+    async batchByLabelFile(ctx, hash) {
+        const batch = (await this._scan(ctx, 'batch', [])).map((r) => r.value).find((b) => b.labelFile && b.labelFile === hash);
+        if (!batch) return 'null';
+        const { id, product, quantity, status } = batch;
+        return JSON.stringify({ id, product, quantity, status, producer: (await this._participant(ctx, batch.producer)).name });
     }
 
     async checkUnit(ctx, batchId, serialArg) {
@@ -522,6 +606,7 @@ class TraceContract extends Contract {
 
     // Two people claiming the same bottle read and write one key, so Fabric can only commit one as the first.
     async claimUnit(ctx, batchId, serialArg, secret, proofJson) {
+        if (!this._hasRole(ctx, 'public')) v.fail('Only the buyer check can use a scratch code');
         const batch = await this._batch(ctx, batchId);
         const serial = this._serial(batch, serialArg);
         const proof = v.parse(proofJson, 'Proof');
@@ -550,6 +635,7 @@ class TraceContract extends Contract {
     }
 
     async listDuplicateClaims(ctx) {
+        this._requireOversight(ctx);
         const rows = await this._scan(ctx, 'reclaim', []);
         return JSON.stringify(rows.map(({ parts, value }) => (
             { batchId: parts[0], serial: Number(parts[1]), txId: parts[2], at: value.at })));
@@ -557,13 +643,32 @@ class TraceContract extends Contract {
 
     // ---- Identity ----
 
+    // These roles count only from the MSP that issues them, or a trade member could mint its own owner.
+    _hasRole(ctx, role) {
+        return ctx.clientIdentity.getMSPID() === REGULATOR_MSP && ctx.clientIdentity.assertAttributeValue(ROLE_ATTR, role);
+    }
+
     _isRegulator(ctx) {
-        return ctx.clientIdentity.getMSPID() === REGULATOR_MSP
-            && ctx.clientIdentity.assertAttributeValue(ROLE_ATTR, 'regulator');
+        return this._hasRole(ctx, 'regulator');
     }
 
     _requireRegulator(ctx) {
-        if (!this._isRegulator(ctx)) v.fail('Only the regulator can do this');
+        if (!this._isRegulator(ctx)) v.fail('Only the workspace owner can do this');
+    }
+
+    // An overseer reads what the owner reads. Nothing that writes accepts the role.
+    _seesAll(ctx) {
+        return this._isRegulator(ctx) || this._hasRole(ctx, 'overseer');
+    }
+
+    _requireOversight(ctx) {
+        if (!this._seesAll(ctx)) v.fail('Only the workspace owner or an overseer can see this');
+    }
+
+    // The business whose view this is, or null for someone who sees everything.
+    _reader(ctx) {
+        if (this._seesAll(ctx)) return null;
+        return ctx.clientIdentity.getAttributeValue(PARTICIPANT_ATTR) || v.fail('This identity is not linked to a participant');
     }
 
     // The bottling line and the office have separate certificates, so whoever prints labels can't bring them to life.
@@ -585,10 +690,16 @@ class TraceContract extends Contract {
 
     _requireActive(ctx, record) {
         if (record.status !== 'ACTIVE') v.fail(`${record.id} is suspended`);
-        if (record.licenceExpires < this._now(ctx).slice(0, 10)) v.fail(`${record.id}'s licence has expired`);
+        if (record.licenceExpires && record.licenceExpires < this._now(ctx).slice(0, 10)) v.fail(`${record.id}'s licence has expired`);
     }
 
     // ---- Rules ----
+
+    // Steps the template asks for before the maker sends a batch out.
+    _missingSteps(batch, lot) {
+        const done = lot.trail.filter((s) => s.work).map((s) => s.work.name.toLowerCase());
+        return (batch.requiredSteps || []).filter((name) => !done.includes(name.toLowerCase()));
+    }
 
     _requireHeld(lot, caller) {
         if (lot.holder !== caller.id) v.fail(`Lot ${lot.id} is not held by ${caller.id}`);
@@ -628,8 +739,16 @@ class TraceContract extends Contract {
 
     // ---- State ----
 
+    // The wall between workspaces. Every read and write takes its key type from here, and the workspace comes only from
+    // the certificate. It goes in the type, not the parts: a scan of the original workspace's "batch" records would
+    // otherwise match every other workspace's too.
+    _type(ctx, type) {
+        const workspace = ctx.clientIdentity.getAttributeValue(WORKSPACE_ATTR);
+        return workspace ? `${v.id(workspace, 'Workspace')}/${type}` : type;
+    }
+
     _key(ctx, type, ...parts) {
-        return ctx.stub.createCompositeKey(type, parts);
+        return ctx.stub.createCompositeKey(this._type(ctx, type), parts);
     }
 
     async _get(ctx, key) {
@@ -675,7 +794,7 @@ class TraceContract extends Contract {
     }
 
     async _scan(ctx, type, parts) {
-        const iterator = await ctx.stub.getStateByPartialCompositeKey(type, parts);
+        const iterator = await ctx.stub.getStateByPartialCompositeKey(this._type(ctx, type), parts);
         const rows = [];
         try {
             for (let r = await iterator.next(); !r.done; r = await iterator.next()) {

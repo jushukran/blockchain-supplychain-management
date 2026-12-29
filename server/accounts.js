@@ -71,11 +71,18 @@ function createAccounts(db, clock = Date.now) {
         return token;
     }
 
-    function add({ username, name, identity, admin = false }, actor = null) {
+    // Tidies and checks a new person's details without saving, so that slow work isn't done for a name that will be refused.
+    function check({ username, name }) {
         const login = String(username ?? '').trim().toLowerCase();
         const person = String(name ?? '').trim();
         if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(login)) throw refuse(400, 'A username has 3 to 32 letters, digits, dots or dashes');
         if (!person || person.length > 100) throw refuse(400, 'Enter the person\'s name');
+        if (db.prepare('SELECT 1 FROM accounts WHERE username = ?').get(login)) throw refuse(409, 'That username is taken');
+        return { username: login, name: person };
+    }
+
+    function add({ username, name, identity, admin = false }, actor = null) {
+        const { username: login, name: person } = check({ username, name });
         const row = db.prepare(`INSERT INTO accounts (username, name, identity, admin, created_at) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT DO NOTHING RETURNING id`).get(login, person, identity, admin ? 1 : 0, new Date(clock()).toISOString());
         if (!row) throw refuse(409, 'That username is taken');
@@ -154,7 +161,7 @@ function createAccounts(db, clock = Date.now) {
     }
 
     return {
-        add, get, list, log, invite, invited, accept, signIn, changePassword, openSession, bySession, setDisabled,
+        add, check, get, list, log, invite, invited, accept, signIn, changePassword, openSession, bySession, setDisabled,
         signOut: (token) => db.prepare('DELETE FROM sessions WHERE hash = ?').run(digest(token)),
     };
 }

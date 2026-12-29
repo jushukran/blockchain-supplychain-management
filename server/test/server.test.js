@@ -69,7 +69,7 @@ test('the public check hides licence numbers, and private routes need a token', 
     await s.http('/lots', { expect: 401 });
     await s.http('/lots', { as: 'public', expect: 401 });
     await s.http('/alerts', { as: 'DUKA', expect: 403 });
-    await s.http('/participants', { as: 'DUKA', expect: 400, body: { id: 'X1' } });
+    await s.http('/participants', { as: 'DUKA', expect: 403, body: { id: 'X1' } });
     await s.http('/nothing', { as: 'DUKA', expect: 404 });
 });
 

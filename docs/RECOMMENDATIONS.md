@@ -106,7 +106,9 @@ adds cost and no trust.
 5. **Field app (Expo).** Scan to receive, working offline and syncing later. Reuse the app starter's
    interface kit, but let the ledger decide roles and permissions.
 6. **Checkpoints.** Lab tests and inspections that must pass before stock can move, an idea from SystemsTracker.
-7. **Daily public anchor, then four organisations.**
+7. **Separate customer workspaces (built).** One operator still runs both nodes, so customers must trust it not to
+   rewrite or read their records. The next step answers the first half.
+8. **Daily public anchor, then four organisations.** Do the anchor before selling on the word "blockchain".
 
 ## Farm produce
 
