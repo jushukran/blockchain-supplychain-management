@@ -123,6 +123,7 @@ summary { min-height: 44px; display: list-item; align-content: center; cursor: p
 /* Blockchain view */
 .chain-head { background: var(--ink) url(/art/rosette.svg) right -80px center / 340px no-repeat; color: #fff; border-radius: 18px; padding: 26px 24px; }
 .chain-head p { max-width: 60ch; }
+.chain-head a { color: #fff; }
 .chain-head button.quiet { border-color: #fff; color: #fff; }
 .chain-head button.quiet:hover { background: #ffffff26; }
 .chain-state { display: flex; gap: 10px; align-items: center; font-weight: 600; }

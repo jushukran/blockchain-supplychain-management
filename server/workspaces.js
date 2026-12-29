@@ -36,10 +36,11 @@ function createWorkspaces(db) {
 const FOUNDERS = [['public', 'public'], ['regulator', 'owner'], ['overseer', 'overseer']];
 
 // For whoever runs Trace. These routes manage workspaces and never read what is in them.
-function workspaceRoutes({ workspaces, accounts, enrol, inviteLink }) {
+function workspaceRoutes({ workspaces, accounts, enrol, inviteLink, anchors }) {
     const router = express.Router();
     router.use((req, res, next) => next(req.user.type === 'platform' ? undefined : refuse(403, 'Only the platform administrator can do this')));
     router.get('/', (req, res) => res.json(workspaces.list()));
+    router.get('/fingerprint', (req, res) => res.json({ problem: anchors.problem() }));
     router.post('/', async (req, res) => {
         const { id, name, adminName, adminUsername } = req.body;
         const person = accounts.check({ name: adminName, username: adminUsername });

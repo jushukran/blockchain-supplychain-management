@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const { common, msp, peer } = require('@hyperledger/fabric-protos');
+const { entryDigest } = require('../scripts/check-proof');
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest();
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
@@ -51,7 +52,9 @@ function readBlock(bytes) {
     const header = block.getHeader();
     const data = block.getData().getDataList_asU8();
     const codes = block.getMetadata().getMetadataList_asU8()[common.BlockMetadataIndex.TRANSACTIONS_FILTER];
-    const transactions = data.map((envelope, i) => readTransaction(envelope, codes[i]));
+    const transactions = data.map((envelope, i) => ({
+        ...readTransaction(envelope, codes[i]), code: codes[i], digest: hex(entryDigest(header.getNumber(), i, codes[i], envelope)),
+    }));
     return {
         number: header.getNumber(),
         hash: hex(headerHash(header.getNumber(), header.getPreviousHash_asU8(), header.getDataHash_asU8())),
@@ -62,9 +65,12 @@ function readBlock(bytes) {
     };
 }
 
+// Whole entries, scratch codes included. Only a batch proof uses them, and it leaves out buyers' claims.
+const envelopes = (bytes) => common.Block.deserializeBinary(bytes).getData().getDataList_asU8();
+
 const readInfo = (bytes) => {
     const info = common.BlockchainInfo.deserializeBinary(bytes);
     return { height: info.getHeight(), hash: hex(info.getCurrentblockhash_asU8()) };
 };
 
-module.exports = { headerHash, readBlock, readInfo };
+module.exports = { envelopes, headerHash, readBlock, readInfo };

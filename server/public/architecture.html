@@ -31,6 +31,7 @@
         <li><p>Both nodes run the same contract. Each refuses anything that breaks a rule, and the entry needs both signatures.</p></li>
         <li><p>The ordering service puts approved entries in order and seals them into a block about every two seconds.</p></li>
         <li><p>Both nodes add the same block. It carries the fingerprint of the block before, so changing an old entry breaks every link after it.</p></li>
+        <li><p>Once a day, a fingerprint of the whole ledger is recorded in Bitcoin. Whoever runs Trace can't change that copy. <a href="/proof">See the fingerprints</a>.</p></li>
       </ol>
     </section>
     <section class="stack">
@@ -44,7 +45,7 @@
     </section>
     <section class="stack">
       <h2>What is still a prototype</h2>
-      <p>Everything in the diagram runs on one computer today. The server holds every business's signing key, and there is one ordering service, so it is a single point of failure. While one operator runs both nodes, customers have to trust that operator not to rewrite them. In real use each organisation would run its own node and hold its own keys.</p>
+      <p>Everything in the diagram runs on one computer today. The server holds every business's signing key, and there is one ordering service, so it is a single point of failure. One operator runs both nodes, so it could read any record. The daily fingerprint means it can't change one afterwards without being caught by anyone holding an earlier proof. In real use each organisation would run its own node and hold its own keys.</p>
     </section>
   </main>
 </body>

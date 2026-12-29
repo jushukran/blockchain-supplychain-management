@@ -10,6 +10,7 @@ const labelFile = require('./labelFile.mjs');
 const labels = require('./labels');
 const { buildJourney } = require('./journey');
 const { outline } = require('./outline');
+const { createAnchors } = require('./anchor');
 const { createPlaces } = require('./places');
 const { createAccounts } = require('./accounts');
 const { createChecks } = require('./check');
@@ -28,7 +29,7 @@ function httpError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
-function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = null, trustProxy = 0 }) {
+function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = null, trustProxy = 0, anchors = createAnchors({ db, ledger }) }) {
     const app = express();
     if (trustProxy) app.set('trust proxy', trustProxy);
     const accounts = createAccounts(db);
@@ -63,6 +64,7 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
     // Labels printed before workspaces have no workspace in their address and belong to the original one.
     app.get('/v{/:workspace}/:batch/:serial', page('verify.html'));
     app.get('/printer', page('printer.html'));
+    app.get('/proof', page('proof.html'));
     app.get('/architecture', page('architecture.html'));
     const printerScript = esbuild.buildSync({
         entryPoints: [path.join(__dirname, 'client', 'printer.js')], bundle: true, minify: true, write: false, format: 'iife', target: 'es2022',
@@ -127,6 +129,17 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
         res.json({ id: batch.id, product: batch.product, quantity: batch.quantity, producer: batch.producer });
     });
 
+    app.get('/api/fingerprints', limitByIp(60, 60000), (req, res) => res.json(anchors.published()));
+    app.get('/api/fingerprints/:day/:part', limitByIp(60, 60000), (req, res) => {
+        const { day, part } = req.params;
+        const found = ['statement', 'timestamp'].includes(part) && anchors.file(day);
+        if (!found) throw httpError(404, 'There is no fingerprint for that day');
+        // The official tool looks for the statement beside its .ots file, under the same name.
+        res.attachment(`trace-${day}.txt${part === 'timestamp' ? '.ots' : ''}`);
+        if (part === 'statement') res.type('txt').send(found.statement);
+        else res.type('application/octet-stream').send(Buffer.from(found.proof));
+    });
+
     if (gateway) app.use('/gateway', phoneRoutes({ checks, ...gateway }));
 
     // ---- Signed in ----
@@ -140,7 +153,7 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
     api.use('/auth', signIn.auth);
     api.use(signIn.jsonOnly, signIn.required);
     const accountOf = (req) => ({ username: req.account.username, name: req.account.name, admin: Boolean(req.account.admin) });
-    api.use('/workspaces', workspaceRoutes({ workspaces, accounts, enrol, inviteLink }));
+    api.use('/workspaces', workspaceRoutes({ workspaces, accounts, enrol, inviteLink, anchors }));
     // The platform administrator has no ledger identity, so nothing past here can work for them.
     api.use((req, res, next) => {
         if (req.user.type !== 'platform') return next();
@@ -285,12 +298,21 @@ function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = nu
             // and of another workspace's entries nobody learns more than that they exist.
             blocks: shown.map(({ contentsMatch, ...b }) => ({
                 ...b, sealed: sealed({ ...b, contentsMatch }),
-                transactions: b.transactions.map(({ subject, workspace, ...tx }) => {
+                transactions: b.transactions.map(({ subject, workspace, code, digest, ...tx }) => {
                     if (workspace !== undefined && workspace !== req.user.workspace) return { elsewhere: true, valid: tx.valid };
                     return seesAll(req) ? { ...tx, subject } : tx;
                 }),
             })),
         });
+    });
+
+    api.get('/batches/:id/proof', oversight, async (req, res) => {
+        const batch = req.params.id.toUpperCase();
+        const proof = await anchors.proof(req.user, batch);
+        if (!proof.entries.length) {
+            throw httpError(404, proof.waiting ? 'This batch is newer than the last daily fingerprint. Try again tomorrow' : 'There is no such batch');
+        }
+        res.attachment(`trace-proof-${batch}.json`).json(proof);
     });
 
     api.get('/alerts', oversight, async (req, res) => {

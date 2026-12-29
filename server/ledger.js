@@ -74,16 +74,18 @@ async function run(user, submit, fn, args) {
     }
 }
 
-// Fabric's own query contract serves the raw blocks. They never change, so each is read and checked once.
+// Fabric's own query contract serves the raw blocks. They never change, so each is read and checked once,
+// except by the daily fingerprint, whose job is to notice if one did.
 const system = (user, fn, ...args) => networkFor(user).getContract('qscc').evaluateTransaction(fn, 'trace', ...args.map(String));
 const readBlocks = new Map();
-async function block(user, number) {
-    if (!readBlocks.has(number)) {
+async function block(user, number, fresh = false) {
+    if (fresh || !readBlocks.has(number)) {
         if (readBlocks.size > 1000) readBlocks.clear();
         readBlocks.set(number, blocks.readBlock(await system(user, 'GetBlockByNumber', number)));
     }
     return readBlocks.get(number);
 }
+const envelopes = async (user, number) => blocks.envelopes(await system(user, 'GetBlockByNumber', number));
 const chainInfo = async (user) => blocks.readInfo(await system(user, 'GetChainInfo'));
 
 // An identity's key is WORKSPACE/name, or just its name in the original workspace. Read from disk each time, so a newly
@@ -112,5 +114,5 @@ function identities(workspace = '') {
 module.exports = {
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
-    block, chainInfo, identities, identity, publicUser,
+    block, chainInfo, envelopes, identities, identity, publicUser,
 };

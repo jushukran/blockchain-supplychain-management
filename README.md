@@ -126,6 +126,24 @@ that also makes the session cookie HTTPS-only.
 
 Behind a proxy, set `TRUST_PROXY_HOPS` to the number of proxies. Otherwise everyone shares one limit on sign-in tries.
 
+## Daily fingerprint
+
+With `ANCHOR=on`, the server makes a fingerprint of the whole ledger once a day (Nairobi time) and has it recorded in Bitcoin
+through [OpenTimestamps](https://opentimestamps.org), a free service that needs no account or key. Only the fingerprint is
+sent. Before each one, the server reads the ledger again and compares it with every earlier fingerprint. If one doesn't
+match, it stops publishing and warns on `/proof` and on the platform administrator's page.
+
+`/proof` lists every fingerprint, with no sign-in. An owner or overseer can download the proof of a batch from **Trace**.
+Anyone holding that file can check it on their own computer, with no packages and without asking this server:
+
+```bash
+node scripts/check-proof.js trace-proof-DEMO-COFFEE.json
+```
+
+It proves the entries haven't changed since that day, not that they were true when typed in. Customers should keep the proofs
+they download: an old copy is what exposes an operator who kept a second version. Buyers' claims are left out because those
+entries hold scratch codes. Back up `server/data/trace.db`: the timestamp files in it can't be made again.
+
 ## SMS and USSD
 
 Off until `GATEWAY_SECRET` is set. To try it on this machine, with no account and no real messages, start the

@@ -641,6 +641,12 @@ const views = {
           h('p', {}, h('strong', {}, 'Made from: '), t.ancestors.map((a) => `${a.product} (${a.id}, ${nameOf(a.producer)})`).join(', ') || 'no ingredients declared'),
           t.batch.labelFile && me.type === 'participant' && t.batch.producer === me.participant.id
             && button('Download the locked label file', 'quiet', () => downloadLabels(t.batch.id)),
+          seesAll() && button('Download proof', 'quiet', async () => {
+            const proof = await api(`/batches/${t.batch.id}/proof`);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(proof, null, 1)], { type: 'application/json' }));
+            h('a', { href: url, download: `trace-proof-${t.batch.id}.json` }).click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }),
           canRecall && button('Recall this batch', 'danger', async () => {
             const reason = prompt(`Recall ${t.batch.id}? Buyers will be warned, and it can't be undone. Reason:`);
             if (!reason) throw new Error('A reason is needed');
@@ -684,6 +690,11 @@ const views = {
 
   chain: ['Blockchain', async () => {
     const page = await api('/chain');
+    const { days, broken } = await api('/fingerprints');
+    const inBitcoin = days.find((d) => d.bitcoinBlock);
+    const outside = broken ? 'The ledger no longer matches its public fingerprints'
+      : inBitcoin ? `Recorded in Bitcoin up to block ${inBitcoin.height - 1}`
+        : days.length ? 'The first public fingerprint is on its way into Bitcoin' : 'No public fingerprint yet';
     const all = new Map(page.blocks.map((b) => [b.number, b]));
     let { height } = page;
     let chosen = height - 1;
@@ -787,7 +798,7 @@ const views = {
     return [
       h('section', { className: 'chain-head stack' }, h('h1', {}, 'The blockchain, block by block'),
         h('p', {}, 'Each block carries the fingerprint of the one before it. The coloured bars are those fingerprints: a block\'s "Before it" bars match the last bars of its neighbour on the left. Change an old block and they stop matching.'),
-        state, live),
+        state, h('p', {}, `${outside}. `, h('a', { href: '/proof' }, 'See every daily fingerprint')), live),
       strip, h('div', {}, older), detail,
     ];
   }],
@@ -833,7 +844,10 @@ const views = {
 
   workspaces: ['Workspaces', async () => {
     const all = await api('/workspaces');
+    const { problem } = await api('/workspaces/fingerprint');
     return [
+      problem && h('section', { className: 'card stack', role: 'alert' }, h('h2', {}, 'The daily fingerprint needs attention'), h('p', { className: 'error' }, problem),
+        h('p', {}, h('a', { href: '/proof' }, 'See what the public sees'))),
       h('section', { className: 'card' }, table(['Name', 'Id', 'Since', 'Status', ''], all.map((w) => [
         h('div', { className: 'with-icon' }, icon('box', 'icon little'), h('span', {}, w.name)), h('code', {}, w.id || 'none'), when(w.createdAt),
         h('span', { className: `tag ${{ ACTIVE: 'ok', SUSPENDED: 'danger' }[w.status] || 'warn'}` }, w.status.toLowerCase().replace('_', ' ')),

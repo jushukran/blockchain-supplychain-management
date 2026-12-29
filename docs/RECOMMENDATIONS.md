@@ -69,7 +69,7 @@ destroys it. On the side of the bottle, a refiller just buys unscratched empties
 **Recommendation: stay on Fabric, and publish one hash a day to a public chain.** Fabric suits licensed
 businesses who don't fully trust each other. Its weakness is that outsiders must trust the members. A daily
 Merkle root of the new blocks on a public chain fixes that: if the members ever rewrote history together,
-anyone could prove it. It exposes no trade data and costs one small transaction a day.
+anyone could prove it. It exposes no trade data. This is built, on Bitcoin through OpenTimestamps, which is free.
 
 If only the regulator will ever run a node, use the signed database instead. A blockchain with one operator
 adds cost and no trust.
@@ -107,8 +107,10 @@ adds cost and no trust.
    interface kit, but let the ledger decide roles and permissions.
 6. **Checkpoints.** Lab tests and inspections that must pass before stock can move, an idea from SystemsTracker.
 7. **Separate customer workspaces (built).** One operator still runs both nodes, so customers must trust it not to
-   rewrite or read their records. The next step answers the first half.
-8. **Daily public anchor, then four organisations.** Do the anchor before selling on the word "blockchain".
+   read their records.
+8. **Daily public fingerprint (built).** A fingerprint of the ledger goes into Bitcoin each day through OpenTimestamps,
+   and a batch's proof can be checked without this server. **Limit:** it shows changes, and doesn't prevent them.
+9. **Four organisations running nodes.** Only this stops one operator reading, refusing or withholding records.
 
 ## Farm produce
 
