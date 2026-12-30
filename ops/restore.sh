@@ -25,6 +25,7 @@ tar -C "$SAMPLE" -xpf "$work/full/organizations.tar"
 for v in "${VOLUMES[@]}"; do
   tar -C "$(docker volume inspect -f '{{.Mountpoint}}' "trace_$v")" -xpf "$work/full/$v.tar"
 done
+# The wallet holds the key to the second sign-in steps, so it must come from the same backup as the database.
 newest=$work/full
 [ -z "$hourly" ] || newest=$work/hourly
 tar -C "$ROOT/network" -xpf "$newest/wallet.tar"

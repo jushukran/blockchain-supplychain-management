@@ -30,6 +30,24 @@
     <button>Save and sign in</button>
     <p class="error" id="invite-error" role="alert"></p>
   </form>
+  <form class="signin stack" id="second" hidden>
+    <h1>Enter your code</h1>
+    <p>Open your authenticator app and type the 6 digits it shows for Trace.</p>
+    <label>Code <input class="digits" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+    <button>Sign in</button>
+    <p class="error" id="second-error" role="alert"></p>
+    <p class="small muted">No phone? Type one of your 12-digit recovery codes. If you have none left, ask whoever manages your sign-in to reset your code.</p>
+    <p><a href="/">Start again</a></p>
+  </form>
+  <form class="signin stack" id="setup" hidden>
+    <h1>Set up your second step</h1>
+    <p>Your sign-in can open a whole workspace, so it needs a code from your phone as well as the password.</p>
+    <div class="stack" id="setup-app"></div>
+    <label>Code from the app <input class="digits" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>
+    <button>Turn it on</button>
+    <p class="error" id="setup-error" role="alert"></p>
+  </form>
+  <div class="signin stack" id="codes" hidden></div>
   <p><a href="/architecture">See how Trace works</a></p>
   </main>
   </div>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: sudo ops/backup.sh hourly|full
-# hourly: label codes, sign-ins, timestamp proofs and certificates. full: those, the ledger, and the certificate authorities.
+# hourly: label codes, sign-ins and the key to their second steps, timestamp proofs and certificates. full: those, the ledger, and the certificate authorities.
 # The file is encrypted to a key whose other half is not on this server, so a thief here can't open old backups.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"

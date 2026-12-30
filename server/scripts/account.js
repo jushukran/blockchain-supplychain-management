@@ -22,8 +22,14 @@ function main() {
         id = accounts.list().find((a) => a.username === username.toLowerCase())?.id;
         if (!id) throw new Error(`There is no sign-in called ${username}`);
         accounts.setDisabled(id, false);
+    } else if (command === 'reset-code' && username) {
+        id = accounts.list().find((a) => a.username === username.toLowerCase())?.id;
+        if (!id) throw new Error(`There is no sign-in called ${username}`);
+        accounts.resetSecondStep(id);
+        console.log(`The second step of ${username} is off, and they are signed out. Their password is unchanged.`);
+        return;
     } else {
-        throw new Error('usage: account.js platform <username> <full name> | admin <username> <identity> <full name> | reset <username>');
+        throw new Error('usage: account.js platform <username> <full name> | admin <username> <identity> <full name> | reset <username> | reset-code <username>');
     }
     console.log(`Works once, for 3 days:\n${publicUrl}/#invite=${accounts.invite(id)}`);
 }

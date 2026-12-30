@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
+const { SETUP_MS, createSecondStep } = require('./secondStep');
 
 const scrypt = promisify(crypto.scrypt);
 const HOUR = 3600000;
@@ -37,7 +38,7 @@ function checkPassword(password, username) {
 }
 
 // People, not businesses: several can act for one ledger identity. Names stay here and never go on the ledger.
-function createAccounts(db, clock = Date.now) {
+function createAccounts(db, clock = Date.now, key = null) {
     db.exec(`
         CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, identity TEXT NOT NULL,
@@ -47,6 +48,8 @@ function createAccounts(db, clock = Date.now) {
             hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts (id), expires INTEGER NOT NULL, seen INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS account_events (
             id INTEGER PRIMARY KEY, at TEXT NOT NULL, account_id INTEGER, actor_id INTEGER, event TEXT NOT NULL, detail TEXT);
+        CREATE TABLE IF NOT EXISTS sign_in_passes (
+            hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts (id), expires INTEGER NOT NULL);
     `);
     // Compared against when the username is unknown, so a wrong username takes as long as a wrong password.
     const decoy = hashPassword(newToken());
@@ -57,7 +60,10 @@ function createAccounts(db, clock = Date.now) {
         db.prepare('INSERT INTO account_events (at, account_id, actor_id, event, detail) VALUES (?, ?, ?, ?, ?)')
             .run(new Date(clock()).toISOString(), account, actor, event, detail);
     };
-    const endSessions = (id) => db.prepare('DELETE FROM sessions WHERE account_id = ?').run(id);
+    const secondStep = createSecondStep({ db, clock, key, log });
+    const endSessions = (id) => {
+        for (const table of ['sessions', 'sign_in_passes']) db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(id);
+    };
 
     // `password` is the hash that was checked. If it changed or the account was turned off meanwhile, no session starts.
     function openSession(id, password = null) {
@@ -69,6 +75,45 @@ function createAccounts(db, clock = Date.now) {
             .run(digest(token), now + SESSION_MS, now, id, password);
         if (!changes) throw refuse(401, 'Sign in again');
         return token;
+    }
+
+    // After a right password. When a code or its setup comes next, this gives a pass, which is no session: only `byPass` accepts it.
+    function enter(id, password, mustHave) {
+        const next = secondStep.isOn(id) ? 'code' : mustHave(get(id)) ? 'setup' : null;
+        if (!next) return { token: openSession(id, password), next };
+        const now = clock();
+        db.prepare('DELETE FROM sign_in_passes WHERE expires <= ?').run(now);
+        const token = newToken();
+        const { changes } = db.prepare(`INSERT INTO sign_in_passes (hash, account_id, expires)
+            SELECT ?, id, ? FROM accounts WHERE id = ? AND disabled = 0 AND password IS ?`).run(digest(token), now + SETUP_MS, id, password);
+        if (!changes) throw refuse(401, 'Sign in again');
+        return { token, next };
+    }
+
+    const byPass = (token) => db.prepare(`SELECT a.* FROM sign_in_passes p JOIN accounts a ON a.id = p.account_id
+        WHERE p.hash = ? AND p.expires > ? AND a.disabled = 0`).get(digest(token), clock()) ?? null;
+
+    function enterCode(token, code) {
+        const row = byPass(token);
+        if (!row) throw refuse(401, 'That took too long. Sign in again');
+        secondStep.prove(row.id, code);
+        signOut(token);
+        const session = openSession(row.id, row.password);
+        log('signed in', { account: row.id });
+        return session;
+    }
+
+    // Ends every other session, which may have started without a code.
+    function confirmSecondStep(id, code) {
+        const codes = secondStep.confirm(id, code);
+        endSessions(id);
+        return { codes, token: openSession(id, get(id).password) };
+    }
+
+    function resetSecondStep(id, actor = null) {
+        if (!secondStep.isOn(id)) throw refuse(400, 'This sign-in has no second step to reset');
+        secondStep.clear(id, 'second step reset', actor);
+        endSessions(id);
     }
 
     // Tidies and checks a new person's details without saving, so that slow work isn't done for a name that will be refused.
@@ -107,7 +152,7 @@ function createAccounts(db, clock = Date.now) {
         return row;
     };
 
-    async function accept(token, password) {
+    async function accept(token, password, mustHave = () => false) {
         const { id, username } = invited(token);
         checkPassword(password, username);
         const hash = await hashPassword(password);
@@ -115,10 +160,10 @@ function createAccounts(db, clock = Date.now) {
             WHERE id = ? AND invite_hash = ? AND disabled = 0`).run(hash, id, digest(token));
         if (!changes) throw refuse(400, 'This link has expired or was already used. Ask for a new one');
         log('password set', { account: id });
-        return openSession(id, hash);
+        return enter(id, hash, mustHave);
     }
 
-    async function signIn(username, password) {
+    async function signIn(username, password, mustHave = () => false) {
         const row = db.prepare('SELECT * FROM accounts WHERE username = ?').get(String(username ?? '').trim().toLowerCase());
         const given = typeof password === 'string' && password.length <= MAX_PASSWORD ? password : '';
         const right = await verifyPassword(given, row?.password ?? await decoy);
@@ -127,16 +172,21 @@ function createAccounts(db, clock = Date.now) {
             log('sign-in refused', { account: row?.id ?? null, actor: null });
             throw refuse(401, 'Wrong username or password');
         }
-        const token = openSession(row.id, row.password);
-        log('signed in', { account: row.id });
-        return token;
+        const entry = enter(row.id, row.password, mustHave);
+        log(entry.next ? 'password accepted' : 'signed in', { account: row.id });
+        return entry;
+    }
+
+    async function provePassword(id, given) {
+        const row = get(id);
+        if (typeof given !== 'string' || given.length > MAX_PASSWORD || !row.password || !await verifyPassword(given, row.password)) {
+            throw refuse(400, 'Your current password is wrong');
+        }
+        return row;
     }
 
     async function changePassword(id, current, next) {
-        const row = get(id);
-        if (typeof current !== 'string' || current.length > MAX_PASSWORD || !row.password || !await verifyPassword(current, row.password)) {
-            throw refuse(400, 'Your current password is wrong');
-        }
+        const row = await provePassword(id, current);
         checkPassword(next, row.username);
         const hash = await hashPassword(next);
         const { changes } = db.prepare('UPDATE accounts SET password = ? WHERE id = ? AND password = ?').run(hash, id, row.password);
@@ -160,9 +210,13 @@ function createAccounts(db, clock = Date.now) {
         log(disabled ? 'turned off' : 'turned on', { account: id, actor });
     }
 
+    function signOut(token) {
+        for (const table of ['sessions', 'sign_in_passes']) db.prepare(`DELETE FROM ${table} WHERE hash = ?`).run(digest(token));
+    }
+
     return {
-        add, check, get, list, log, invite, invited, accept, signIn, changePassword, openSession, bySession, setDisabled,
-        signOut: (token) => db.prepare('DELETE FROM sessions WHERE hash = ?').run(digest(token)),
+        add, check, get, list, log, invite, invited, accept, signIn, provePassword, changePassword, openSession, bySession, setDisabled,
+        byPass, enterCode, confirmSecondStep, resetSecondStep, secondStep, signOut,
     };
 }
 

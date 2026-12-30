@@ -52,6 +52,10 @@ code { font: .95em ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
 .gate > .panel { display: grid; align-content: center; justify-items: center; gap: 28px; padding: 32px 24px; }
 .signin { width: 100%; max-width: 400px; }
 .signin h1 { font-size: 2.5rem; }
+.digits { font: 1.25rem ui-monospace, Menlo, monospace; letter-spacing: .1em; }
+.qr { display: block; width: 200px; height: 200px; border: 1px solid var(--line); border-radius: 12px; }
+.recovery { list-style: none; margin: 0; padding: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; background: var(--cream); border: 1px solid var(--line); border-radius: 12px; }
+.recovery code { overflow-wrap: normal; white-space: nowrap; }
 .signin .mark { width: 52px; height: 52px; }
 
 /* Buyer page */

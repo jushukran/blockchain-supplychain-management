@@ -4,14 +4,14 @@ const crypto = require('node:crypto');
 const { publicError } = require('./messages');
 
 // Counts tries per key in memory and throws once there are too many.
-function createLimit(max, windowMs) {
+function createLimit(max, windowMs, refusal = () => publicError(429, 'tooMany')) {
     const hits = new Map();
     return (key) => {
         const now = Date.now();
         if (hits.size > 10000) for (const [k, h] of hits) if (h.reset < now) hits.delete(k);
         const hit = hits.get(key);
         if (!hit || hit.reset < now) hits.set(key, { n: 1, reset: now + windowMs });
-        else if (++hit.n > max) throw publicError(429, 'tooMany');
+        else if (++hit.n > max) throw refusal();
     };
 }
 

@@ -118,11 +118,16 @@ Each person has their own username and password, tied to one business's ledger c
 people with a link that works once, for 3 days. A business manages its own staff; the workspace owner manages its own staff,
 overseers, and each business's administrators. The ledger records the business, and the server records which person acted.
 
+The platform administrator and workspace owners also need a code from an authenticator app, and set it up the first time they
+sign in. That includes the demo's `platform`, `kra-officer` and `savanna-owner`. For everyone else it is optional. Ten recovery
+codes cover a lost phone, and whoever manages a sign-in can reset its code.
+
 The platform administrator, or anyone who is locked out, gets a link from the server's command line:
 
 ```bash
 (cd server && node scripts/account.js platform <username> <full name>)
-(cd server && node scripts/account.js reset <username>)
+(cd server && node scripts/account.js reset <username>)        # a new password; the code stays
+(cd server && node scripts/account.js reset-code <username>)   # a lost phone; the password stays
 ```
 
 Sessions end after 2 idle hours, or 12 hours in all. For real use, serve it over HTTPS with an `https://` `PUBLIC_URL`:
@@ -186,5 +191,4 @@ address holds the secret.
 
 ## Not ready for real use
 
-This is a working prototype. The server holds every business's ledger keys, sign-in has no second factor, there
-is one orderer, and nothing has had an outside security review.
+This is a working prototype. The server holds every business's ledger keys, there is one orderer, and nothing has had an outside security review.

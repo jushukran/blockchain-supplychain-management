@@ -14,6 +14,7 @@ const labels = require('../labels');
 const { createAccounts } = require('../accounts');
 const { createApp } = require('../app');
 const { createSmsSender } = require('../phone');
+const { codeAt, unbase32 } = require('../secondStep');
 const { fakeSmsApi, phone } = require('./phoneSim');
 
 const run = Date.now().toString(36).toUpperCase();
@@ -37,14 +38,21 @@ async function http(url, { as, body, expect = 200 } = {}) {
     if (expect !== null) assert.equal(res.status, expect, `${url}: ${JSON.stringify(data)}`);
     return data;
 }
-// Follows a one-time link, as the person it was sent to would.
+// Follows a one-time link, as the person it was sent to would. An owner also sets up the second step, like anyone else.
 async function join(name, { link }) {
-    const res = await fetch(`${base}/api/auth/accept`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: link.split('#invite=')[1], password: crypto.randomBytes(12).toString('hex') }),
-    });
-    assert.equal(res.status, 200);
-    [cookies[name]] = res.headers.get('set-cookie').split(';');
+    const post = async (url, body) => {
+        const res = await fetch(`${base}/api/auth${url}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookies[name] && { Cookie: cookies[name] }) }, body: JSON.stringify(body),
+        });
+        assert.equal(res.status, 200, url);
+        const cookie = res.headers.get('set-cookie');
+        if (cookie) [cookies[name]] = cookie.split(';');
+        return res.json();
+    };
+    const { next } = await post('/accept', { token: link.split('#invite=')[1], password: crypto.randomBytes(12).toString('hex') });
+    if (next !== 'setup') return;
+    const { key } = await post('/setup', {});
+    await post('/setup/confirm', { code: codeAt(unbase32(key), Math.floor(Date.now() / 30000)) });
 }
 async function check(name, work) {
     const t = Date.now();
@@ -251,7 +259,7 @@ async function main() {
     const db = labels.open(path.join(dir, 'e2e.db'));
     smsApi = await fakeSmsApi();
     const gateway = { secret: GATEWAY_SECRET, sendSms: createSmsSender({ url: smsApi.url, username: 'sandbox', apiKey: 'none' }) };
-    const server = createApp({ ledger, enrol, db, publicUrl: 'http://localhost', claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
+    const server = createApp({ ledger, enrol, db, publicUrl: 'http://localhost', signInKey: crypto.randomBytes(32), claimLimit: 1000, gateway }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     base = `http://127.0.0.1:${server.address().port}`;
     const accounts = createAccounts(db);
