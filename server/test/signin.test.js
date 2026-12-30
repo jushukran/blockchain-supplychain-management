@@ -85,7 +85,7 @@ test('each administrator manages only their own people', async (t) => {
     s.db.prepare("DELETE FROM accounts WHERE username = 'auditor'").run();
     await s.http('/accounts', { as: 'LINE', expect: 403 });
     const clerk = s.accounts.list().find((a) => a.username === 'clerk').id;
-    const cookie = `trace=${await s.accounts.accept(s.accounts.invite(clerk), PASSWORD)}`;
+    const cookie = `trace=${(await s.accounts.accept(s.accounts.invite(clerk), PASSWORD)).token}`;
     const call = caller(s);
     assert.equal((await call('/accounts', { cookie, body: { username: 'more', name: 'M', identity: 'DISTILLER' } })).status, 403);
     for (const as of ['DUKA', 'OFFICER']) for (const action of ['off', 'on', 'reset']) await s.http(`/accounts/${clerk}/${action}`, { as, body: {}, expect: 404 });
@@ -117,7 +117,7 @@ test('changing or resetting a password ends every other session', async (t) => {
     const s = await start(t);
     const call = caller(s);
     const id = s.accounts.add({ username: 'achieng', name: 'A', identity: 'DUKA' });
-    const first = `trace=${await s.accounts.accept(s.accounts.invite(id), PASSWORD)}`;
+    const first = `trace=${(await s.accounts.accept(s.accounts.invite(id), PASSWORD)).token}`;
     assert.equal((await call('/auth/password', { cookie: first, body: { current: 'wrong', password: `${PASSWORD} two` } })).status, 400);
     const { cookie } = await call('/auth/password', { cookie: first, body: { current: PASSWORD, password: `${PASSWORD} two` } });
     assert.deepEqual([(await me(s, first)).status, (await me(s, cookie)).status], [401, 200]);
@@ -129,7 +129,7 @@ test('changing or resetting a password ends every other session', async (t) => {
 test('the server records which person acted, and stores no password or token', async (t) => {
     const s = await start(t);
     const token = s.accounts.invite(s.accounts.add({ username: 'achieng', name: 'A', identity: 'DUKA' }));
-    const session = await s.accounts.accept(token, PASSWORD);
+    const { token: session } = await s.accounts.accept(token, PASSWORD);
     await s.http('/lots/GIN1/receive', { as: 'DUKA', body: {}, expect: 400 });
     const boss = s.accounts.list().find((a) => a.username === 'duka-boss').id;
     assert.ok(s.db.prepare('SELECT 1 FROM account_events WHERE actor_id = ? AND detail = ?').get(boss, 'POST /lots/GIN1/receive'));

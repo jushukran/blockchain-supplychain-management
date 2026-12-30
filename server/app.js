@@ -29,13 +29,15 @@ function httpError(status, message) {
     return Object.assign(new Error(message), { status });
 }
 
-function createApp({ ledger, enrol, db, publicUrl, claimLimit = 10, gateway = null, trustProxy = 0, anchors = createAnchors({ db, ledger }) }) {
+function createApp({ ledger, enrol, db, publicUrl, signInKey, setupClosed, claimLimit = 10, gateway = null, trustProxy = 0, anchors = createAnchors({ db, ledger }) }) {
     const app = express();
     if (trustProxy) app.set('trust proxy', trustProxy);
-    const accounts = createAccounts(db);
+    if (!signInKey) throw new Error('Give the key for second sign-in steps');
+    const accounts = createAccounts(db, Date.now, signInKey);
+    accounts.secondStep.checkKey();
     const workspaces = createWorkspaces(db);
     const inviteLink = (token) => `${publicUrl}/#invite=${token}`;
-    const signIn = createSignIn({ accounts, workspaces, ledger, publicUrl, inviteLink });
+    const signIn = createSignIn({ accounts, workspaces, ledger, publicUrl, inviteLink, setupClosed });
     const checks = createChecks({ ledger, db });
     const places = createPlaces(db);
     const whereArg = (body) => {

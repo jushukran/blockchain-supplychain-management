@@ -120,6 +120,7 @@ function identities(workspace = '') {
 }
 
 module.exports = {
+    SIGN_IN_KEY: path.join(WALLET, 'signin-key'),
     query: (user, fn, ...args) => run(user, false, fn, args),
     submit: (user, fn, ...args) => run(user, true, fn, args),
     block, chainInfo, envelopes, identities, identity, publicUser, ready,

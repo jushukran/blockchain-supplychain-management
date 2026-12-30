@@ -13,6 +13,7 @@ const { createAnchors } = require('../server/anchor');
 const { createApp } = require('../server/app');
 const labels = require('../server/labels');
 const ledger = require('../server/ledger');
+const { openKey } = require('../server/secondStep');
 const { PLATFORM } = require('../server/signin');
 
 const PORT = 8097;
@@ -76,6 +77,10 @@ async function main() {
     real.close();
     const db = labels.open(COPY);
     db.prepare('DELETE FROM sessions').run();
+    // The same key, so an owner's usual app works here too.
+    const signInKey = openKey(ledger.SIGN_IN_KEY, db);
+    // Anything set up on the copy would be gone tomorrow, and would leave a dead entry in someone's app.
+    const setupClosed = 'The second step can\'t be changed in this demo. If your sign-in needs one, set it up in Trace itself first, then start the demo again';
     // Whoever has the link reaches the sign-in page, so the account that can open and suspend workspaces isn't there.
     db.prepare("UPDATE accounts SET disabled = 1, password = NULL WHERE identity = ?").run(PLATFORM);
 
@@ -102,7 +107,7 @@ async function main() {
     const publicUrl = await tunnel.address;
     opened = true;
     const enrol = async () => { throw Object.assign(new Error('Adding businesses is switched off in the demo'), { status: 403 }); };
-    server = createApp({ ledger, enrol, db, publicUrl, anchors: createAnchors({ db, ledger }), trustProxy: 1 }).listen(PORT, '127.0.0.1');
+    server = createApp({ ledger, enrol, db, publicUrl, signInKey, setupClosed, anchors: createAnchors({ db, ledger }), trustProxy: 1 }).listen(PORT, '127.0.0.1');
     await once(server, 'listening');
     await reachable(publicUrl);
     // Keeps the Mac from falling asleep while the demo runs. Closing the lid still ends it.

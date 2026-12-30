@@ -41,6 +41,7 @@ step "Use it on the real ledger"
 cd /opt/trace/server
 as_trace node scripts/seed.js > /tmp/seed.log 2>&1 || { tail -20 /tmp/seed.log; exit 1; }
 as_trace node scripts/e2e.js
+as_trace node /opt/trace/ops/test/secondStep.js set-up /tmp/phone
 
 step "Back it up"
 node "$here/test/fakeOutside.js" /tmp/outside & outside=$!
@@ -78,6 +79,10 @@ step "Restore from the backup alone"
 as_trace node /opt/trace/ops/check-ledger.js | diff - /tmp/before && echo "the restored ledger is identical"
 refused /opt/trace/ops/restore.sh /tmp/outside/trace-full-*.age /tmp/trace-backup-key.txt
 (cd /opt/trace/server && as_trace node scripts/e2e.js)
+# Its key and the database come from the same backup, or this would fail.
+as_trace node /opt/trace/ops/test/secondStep.js sign-in /tmp/phone
+(cd /opt/trace/server && as_trace node scripts/account.js reset-code platform)
+refused as_trace node /opt/trace/ops/test/secondStep.js sign-in /tmp/phone
 
 step "Everything comes back when Docker and Trace restart"
 systemctl restart docker; systemctl restart trace

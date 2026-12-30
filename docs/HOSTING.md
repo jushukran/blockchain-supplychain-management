@@ -36,6 +36,10 @@ Make the platform administrator. This prints a link that works once:
 cd /opt/trace/server && sudo -u trace env HOME=/tmp PUBLIC_URL=https://trace.example.com node scripts/account.js platform <username> <full name>
 ```
 
+Open the link, choose a password, and scan the QR code with an authenticator app. Keep the recovery codes away from the phone.
+The platform administrator and every workspace owner need this second step. Everyone else can turn it on under
+**Password and code**.
+
 Don't run `seed.js` on a real server: it loads demo businesses and passwords.
 
 ## Day to day
@@ -50,6 +54,27 @@ Don't run `seed.js` on a real server: it loads demo businesses and passwords.
 Backups run by themselves: sign-ins, label codes and certificates every hour, and everything at 01:40 Nairobi time. The nightly
 one stops Trace for about half a minute, so that the ledger is copied whole. A deploy puts the old server code back if the new
 one doesn't start. It can't undo a contract, so test contract changes first.
+Going back to a version from before the second step also goes back to passwords alone, until you deploy again.
+
+### Someone lost their phone
+
+A recovery code signs them in, and **Password and code** then moves the second step to a new phone. With no recovery codes left,
+whoever manages their sign-in presses **Reset code**. When nobody else can, as for the platform administrator or a workspace's
+only owner, use the server:
+
+```bash
+cd /opt/trace/server && sudo -u trace env HOME=/tmp node scripts/account.js reset-code <username>
+```
+
+After a reset, whoever has the password can sign in, or set up a new phone where a code is required. So make sure it is really
+them asking. If someone else may know the password, send a new link as well: `account.js reset <username>`. A new link alone
+never skips the code.
+
+### The key to the second steps
+
+`/opt/trace/network/wallet/signin-key` is made the first time Trace starts. It locks the second steps in the database, so a copied
+database alone doesn't reveal them. Every backup holds both, and `restore.sh` takes both from the same one. If the key is missing
+or doesn't match, Trace doesn't start and says so. Put back the key from the same backup as the database.
 
 ## Restore
 
@@ -71,6 +96,6 @@ reports that the ledger is shorter than it was, which is true.
 
 ## What this doesn't protect against
 
-- **The server itself being taken over.** It holds every customer's signing key, and the nodes control Docker.
+- **The server itself being taken over.** It holds every customer's signing key and the key to the second steps, and the nodes control Docker.
 - **The server failing.** There is no spare. Restoring takes a new server and about an hour.
 - **Certificates running out.** They last two years. The alarm starts 60 days before, but renewing them is not built yet.

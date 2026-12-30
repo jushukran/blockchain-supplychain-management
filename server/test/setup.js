@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,8 +11,15 @@ const labelFile = require('../labelFile.mjs');
 const labels = require('../labels');
 const { createAccounts } = require('../accounts');
 const { createApp } = require('../app');
+const { codeAt, unbase32 } = require('../secondStep');
 
 const { generateX25519Identity, identityToRecipient } = require('age-encryption');
+
+// Stands in for the phone: sets up a second step and gives back the session, the recovery codes and the secret.
+function enrolPhone(accounts, id, now = Date.now()) {
+    const secret = unbase32(accounts.secondStep.begin(id));
+    return { secret, ...accounts.confirmSecondStep(id, codeAt(secret, Math.floor(now / 30000))) };
+}
 
 const PUBLIC_URL = 'http://trace.test';
 
@@ -44,7 +52,8 @@ async function start(t, options = {}) {
     };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-'));
     const db = labels.open(path.join(dir, 'test.db'));
-    const server = createApp({ ledger, enrol, db, publicUrl: PUBLIC_URL, claimLimit: 100, ...options }).listen(0, '127.0.0.1');
+    const signInKey = crypto.randomBytes(32);
+    const server = createApp({ ledger, enrol, db, publicUrl: PUBLIC_URL, claimLimit: 100, signInKey, ...options }).listen(0, '127.0.0.1');
     await new Promise((r) => { server.once('listening', r); });
     t.after(() => {
         server.close();
@@ -53,10 +62,13 @@ async function start(t, options = {}) {
     });
     const identity = await generateX25519Identity();
     const publicKey = await identityToRecipient(identity);
-    const accounts = createAccounts(db);
-    // Signed in as each identity's administrator, without the cost of a password.
-    const cookies = Object.fromEntries(users.filter((u) => u.type !== 'public').map(({ name }) => [
-        name, `${options.publicUrl?.startsWith('https:') ? '__Host-trace' : 'trace'}=${accounts.openSession(accounts.add({ username: `${name}-boss`, name, identity: name, admin: !['LINE', 'overseer'].includes(name) }))}`]));
+    const accounts = createAccounts(db, Date.now, signInKey);
+    // Signed in as each identity's administrator, without the cost of a password. The owner must have a second step.
+    const cookies = Object.fromEntries(users.filter((u) => u.type !== 'public').map(({ name, type }) => {
+        const id = accounts.add({ username: `${name}-boss`, name, identity: name, admin: !['LINE', 'overseer'].includes(name) });
+        const token = type === 'regulator' ? enrolPhone(accounts, id).token : accounts.openSession(id);
+        return [name, `${options.publicUrl?.startsWith('https:') ? '__Host-trace' : 'trace'}=${token}`];
+    }));
     const http = async (url, { as, body, expect = 200 } = {}) => {
         const res = await fetch(`http://127.0.0.1:${server.address().port}/api${url}`, {
             method: body ? 'POST' : 'GET',
@@ -86,4 +98,4 @@ async function stocked(s) {
     return s.print();
 }
 
-module.exports = { start, gin, activate, stocked };
+module.exports = { enrolPhone, start, gin, activate, stocked };

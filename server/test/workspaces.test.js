@@ -8,7 +8,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { PLATFORM } = require('../signin');
 const labels = require('../labels');
-const { start, gin, activate, stocked } = require('./setup');
+const { enrolPhone, start, gin, activate, stocked } = require('./setup');
 
 const PASSWORD = 'a long enough password';
 
@@ -23,8 +23,13 @@ function browser(s) {
         return data;
     };
 }
-const accept = async (s, link) => `trace=${await s.accounts.accept(link.split('#invite=')[1], PASSWORD)}`;
-const platform = (s) => `trace=${s.accounts.openSession(s.accounts.add({ username: 'platform', name: 'Platform', identity: PLATFORM, admin: true }))}`;
+const accept = async (s, link) => {
+    const invite = link.split('#invite=')[1];
+    const { id, identity } = s.accounts.invited(invite);
+    const { token } = await s.accounts.accept(invite, PASSWORD);
+    return `trace=${s.ledger.identity(identity).type === 'regulator' ? enrolPhone(s.accounts, id).token : token}`;
+};
+const platform = (s) => `trace=${enrolPhone(s.accounts, s.accounts.add({ username: 'platform', name: 'Platform', identity: PLATFORM, admin: true })).token}`;
 
 // A second customer, made only through the pages' own routes, with the same ids as the first.
 async function second(s) {

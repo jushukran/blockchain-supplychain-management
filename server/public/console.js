@@ -817,14 +817,19 @@ const views = {
         if (a.status === 'ACTIVE' && !confirm(`Send ${a.name} a new link? Their password stops working now.`)) return;
         await showLink(a.name, (await api(`/accounts/${a.id}/reset`, {})).link);
       }),
+      a.secondStep && button('Reset code', 'quiet', async () => {
+        if (!confirm(`Reset the second step for ${a.name}? Do this only if you are sure it is them asking. They are signed out, and their password alone lets them set up a new phone.`)) return;
+        await api(`/accounts/${a.id}/reset-code`, {});
+        await open('signins');
+      }),
       button(a.status === 'OFF' ? 'Turn on' : 'Turn off', a.status === 'OFF' ? 'quiet' : 'danger', async () => {
         await api(`/accounts/${a.id}/${a.status === 'OFF' ? 'on' : 'off'}`, {});
         await open('signins');
       })));
     return [
-      h('section', { className: 'card' }, table(['Name', 'Username', 'Works for', 'Status', ''], accounts.map((a) => [
+      h('section', { className: 'card' }, table(['Name', 'Username', 'Works for', 'Status', 'Second step', ''], accounts.map((a) => [
         a.name, h('code', {}, a.username), `${works.get(a.identity) || a.identity}${a.admin ? ', administrator' : ''}`,
-        h('span', { className: `tag ${{ ACTIVE: 'ok', INVITED: 'warn', OFF: 'danger' }[a.status]}` }, a.status.toLowerCase()), actions(a),
+        h('span', { className: `tag ${{ ACTIVE: 'ok', INVITED: 'warn', OFF: 'danger' }[a.status]}` }, a.status.toLowerCase()), a.secondStep ? 'On' : 'Off', actions(a),
       ]), 'No sign-ins yet.')),
       form({ className: 'card stack' }, async (d) => {
         await showLink(d.name, (await api('/accounts', { name: d.name, username: d.username, identity: d.identity, admin: Boolean(d.admin) })).link);
@@ -872,7 +877,8 @@ const views = {
     ];
   }],
 
-  password: ['Password', async () => [
+  password: ['Password and code', async () => [
+    secondStepCard(await api('/auth/second-step')),
     form({ className: 'card stack' }, async (d, el) => {
       if (d.password !== d.again) throw new Error('The two new passwords are different');
       await api('/auth/password', { current: d.current, password: d.password });
@@ -908,10 +914,56 @@ function fingerprint(hash) {
   return h('img', { className: 'print', alt: `Starts ${hash.slice(0, 8)}`, src: `data:image/svg+xml,${encodeURIComponent(svg)}` });
 }
 
-// One of: signin, invite, app.
+const codeField = (label) => field(label, 'code', { className: 'digits', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 20 });
+
+// The link is for someone already on the phone that has the app, who can't scan their own screen.
+const appSetup = ({ qr, key, link }) => [
+  h('p', {}, 'Scan this with an authenticator app, such as Google Authenticator, Microsoft Authenticator or 1Password.'),
+  h('img', { className: 'qr', src: qr, alt: 'QR code for your authenticator app. The key below does the same.' }),
+  h('p', {}, h('a', { href: link }, 'On this phone? Open it in your app')),
+  h('p', {}, 'Or type this key into the app: ', h('code', {}, key)),
+];
+
+const recoveryCodes = (codes, done) => [
+  h('h2', {}, 'Save your recovery codes'),
+  h('p', {}, 'If you lose your phone, each of these lets you in once. Keep them away from the phone, in a password manager or on paper. They are not shown again.'),
+  h('ul', { className: 'recovery' }, codes.map((c) => h('li', {}, h('code', {}, c)))),
+  h('div', { className: 'row' }, button('I have saved them', '', done), button('Copy', 'quiet', async () => {
+    await navigator.clipboard.writeText(codes.join('\n'));
+  })),
+];
+
+function secondStepCard({ on, needed, left, closed }) {
+  const title = h('h2', {}, 'Second step');
+  const state = h('p', {}, on ? `On. You have ${left} recovery ${left === 1 ? 'code' : 'codes'} left.` : 'Off. With it on, a stolen password is not enough to sign in: a code from your phone is needed too.');
+  if (closed) return h('section', { className: 'card stack' }, title, state, h('p', { className: 'muted' }, closed));
+  const password = field('Current password', 'current', { type: 'password', autocomplete: 'current-password' });
+  const setUp = async (d, el) => {
+    const app = await api('/auth/second-step', d);
+    el.replaceWith(form({ className: 'card stack' }, async (entered, next) => {
+      const { codes } = await api('/auth/second-step/confirm', entered);
+      next.replaceWith(h('section', { className: 'card stack' }, recoveryCodes(codes, () => open('password'))));
+    }, h('h2', {}, 'Add Trace to your app'), appSetup(app), codeField('Code from the app'),
+    h('div', { className: 'row' }, h('button', {}, on ? 'Use this phone' : 'Turn it on'), button('Cancel', 'quiet', () => open('password')))));
+  };
+  const el = form({ className: 'card stack' }, setUp, title, state,
+    on && h('p', { className: 'small muted' }, 'Moving to another phone also gives you new recovery codes. The old phone and codes stop working.'),
+    password, on && codeField('Code from your app, or a recovery code'),
+    h('div', { className: 'row' }, h('button', {}, on ? 'Move to another phone' : 'Set it up'), on && !needed && button('Turn off', 'danger', async () => {
+      if (!el.reportValidity() || !confirm('Turn off the second step? Your password alone will be enough to sign in.')) return;
+      await api('/auth/second-step/off', Object.fromEntries(new FormData(el)));
+      await open('password');
+    })));
+  return el;
+}
+
+// One of: signin, invite, second, setup, codes, app.
 function screen(name) {
   $('gate').hidden = name === 'app';
-  for (const id of ['signin', 'invite', 'app']) $(id).hidden = id !== name;
+  for (const id of ['signin', 'invite', 'second', 'setup', 'codes', 'app']) $(id).hidden = id !== name;
+  if (name !== 'codes') $('codes').replaceChildren();
+  if (name !== 'setup') $('setup-app').replaceChildren();
+  if (name === 'second') $('second').elements.code.focus();
 }
 
 async function open(name) {
@@ -958,6 +1010,18 @@ async function start() {
   await act(null, () => open(tabs[0]));
 }
 
+// The server says which screen follows a right password.
+async function proceed({ next, codes }) {
+  if (next === 'code') screen('second');
+  else if (next === 'setup') {
+    $('setup-app').replaceChildren(...appSetup(await api('/auth/setup', {})));
+    screen('setup');
+  } else if (codes) {
+    $('codes').replaceChildren(...recoveryCodes(codes, start));
+    screen('codes');
+  } else await start();
+}
+
 // Used before anyone is signed in, so a refusal stays on the form it came from.
 function gate(id, work) {
   $(id).addEventListener('submit', async (event) => {
@@ -966,10 +1030,15 @@ function gate(id, work) {
     send.disabled = true;
     $(`${id}-error`).textContent = '';
     try {
-      await work(Object.fromEntries(new FormData($(id))));
+      const reply = await work(Object.fromEntries(new FormData($(id))));
       $(id).reset();
-      await start();
+      await proceed(reply);
     } catch (error) {
+      // The pass between the password and the code has run out.
+      if (['second', 'setup'].includes(id) && error.status === 401) {
+        showSignIn(error.message);
+        return;
+      }
       $(`${id}-error`).textContent = error.message;
     } finally {
       send.disabled = false;
@@ -1003,8 +1072,10 @@ async function load() {
 gate('signin', (d) => api('/auth/signin', { username: d.username, password: d.password }));
 gate('invite', async (d) => {
   if (d.password !== d.again) throw new Error('The two passwords are different');
-  await api('/auth/accept', { token: inviteToken, password: d.password });
+  return api('/auth/accept', { token: inviteToken, password: d.password });
 });
+gate('second', (d) => api('/auth/code', d));
+gate('setup', (d) => api('/auth/setup/confirm', d));
 $('signout').addEventListener('click', () => act($('signout'), async () => {
   await api('/auth/signout', {});
   showSignIn();
